@@ -239,12 +239,10 @@ impl Reader {
                 }
             }
             // 무역 상인 '남만무역정보' 창 (교역 창과 같은 모서리 틀, 품목 줄이 없고 그래프 세로축이 보임)
-            Some(tr)
-                if tr.rows.is_empty()
-                    && NanbanReader::looks_like(rgb, tr.corner.0, tr.corner.1) =>
-            {
+            // 1.1.2: 가운데 칸막이를 모서리로 잘못 잡았으면 왼쪽으로 옮긴 자리 (NanbanReader::window_at)
+            Some(tr) if NanbanReader::window_at(rgb, tr.corner, tr.rows.is_empty()).is_some() => {
                 self.t_trade = t;
-                let (cx, cy) = tr.corner;
+                let (cx, cy) = NanbanReader::window_at(rgb, tr.corner, tr.rows.is_empty()).unwrap();
                 if let Some(scr) = self.nb.read(rgb, cx, cy) {
                     self.nb_corner = Some((cx, cy));
                     let raw = NanbanReader::read_points_raw(rgb, cx, cy);

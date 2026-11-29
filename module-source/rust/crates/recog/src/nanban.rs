@@ -73,6 +73,8 @@ const DOT_STEP: i64 = 24;
 pub const POINTS: usize = 11;
 /// 남만무역정보 창 너비 (모서리에서 오른쪽 금테 끝까지, 캡처 40: 655 → 1262)
 pub const WIN_W: i64 = 607;
+/// 창 가운데 칸막이 위 모서리 무늬까지 (모서리 기준 오른쪽, 2026-11-29 천주 실측 659 → 959)
+pub const DIVIDER_DX: i64 = 300;
 /// 틱 → 그래프 점의 세로 위치 (모서리 기준). 틱 HUD를 마지막 점 높이에 띄울 때 쓴다
 pub fn tick_y(t: u8) -> i64 {
     Y0 - (t as i64 * (Y0 - Y100) + 50) / 100
@@ -225,6 +227,22 @@ impl NanbanReader {
     }
 
     /// 창이 남만무역정보 모양인가: 세로축 선(어두운 세로줄)이 0틱~100틱 사이에 이어져 있다
+    /// 교역 창 모서리로 찾은 자리 → 남만무역정보 창 모서리 (아니면 None).
+    /// 2026-11-29 (천주 축제, 모듈 1.1.2): 창 왼쪽 위 바깥 배경이 어두우면 진짜 모서리 점수가 0.74 로 기준(0.75) 아래가 되고,
+    /// 창 가운데 칸막이(모서리에서 오른쪽 DIVIDER_DX)가 0.81 로 더 잘 맞아 그쪽을 모서리로 잡는다.
+    /// 그 자리가 남만 창 모양이 아니면 왼쪽으로 DIVIDER_DX 옮긴 자리를 본다. 품목 줄이 읽힌 창(매각·시세 창)은 남만 창이 아니다
+    /// (칸막이 자리에서도 품목 줄은 비어 있음, 실측)
+    pub fn window_at(rgb: &Rgb, corner: (i64, i64), rows_empty: bool) -> Option<(i64, i64)> {
+        let (cx, cy) = corner;
+        if !rows_empty {
+            return None;
+        }
+        if Self::looks_like(rgb, cx, cy) {
+            return Some(corner);
+        }
+        Self::looks_like(rgb, cx - DIVIDER_DX, cy).then_some((cx - DIVIDER_DX, cy))
+    }
+
     pub fn looks_like(rgb: &Rgb, cx: i64, cy: i64) -> bool {
         let col = rgb.crop(cx + AXIS_X - 1, cy + Y100 + 4, cx + AXIS_X + 2, cy + Y0 - 4);
         if col.is_empty() || col.h < 100 {

@@ -15,7 +15,7 @@
 //!
 //! 지금 범위 밖 (감지기에만 있음): 목록에 없는 도시, 캐릭터 별, 네비.
 use crate::nb::NbTrack;
-use recog::nanban::{NanbanReader, NanbanScreen, POINTS, WIN_W, tick_y};
+use recog::nanban::{NanbanReader, NanbanScreen, POINTS, WIN_W, X_WIN_W, tick_y, xian_tick_y};
 use recog::text::is_guild_city;
 use recog::{Pct, Recognizer, Rgb, TradeScreen};
 use serde_json::{Value, json};
@@ -137,6 +137,8 @@ pub struct Reader {
     nb_track: NbTrack,
     /// 남만 창이 열려 있는 자리 (창 모서리). 있으면 교역 창 읽기를 건너뛰고 빠르게 읽는다
     pub nb_corner: Option<(i64, i64)>,
+    /// 1.2.0: 열린 창이 서안 '동방 특산품 정보' 창 (남만과 같은 그래프, 161px = 100틱)
+    pub nb_xian: bool,
     nb_last: Option<(NanbanScreen, f64)>,
     nb_seen: Option<(String, String)>,
     /// 틱 HUD: (캡처 x, 캡처 y = 마지막 점 높이, 틱). 남만 창이 자리 잡았을 때만 Some
@@ -172,6 +174,7 @@ impl Reader {
             nb: NanbanReader::new(icon_dir),
             nb_track: NbTrack::default(),
             nb_corner: None,
+            nb_xian: false,
             nb_last: None,
             nb_seen: None,
             tick: None,
@@ -198,6 +201,7 @@ impl Reader {
     fn nb_reset(&mut self) {
         self.nb_track = NbTrack::default();
         self.nb_corner = None;
+        self.nb_xian = false;
         self.nb_last = None;
         self.nb_seen = None;
         self.tick = None;
@@ -214,9 +218,14 @@ impl Reader {
         let mut out = vec![];
         // 남만무역정보 창이 열려 있으면 그 자리만 빠르게 읽는다. 창이 닫히거나 움직이면 원래대로 (감지기와 같음)
         if let Some((cx, cy)) = self.nb_corner {
-            if let Some(scr) = self.nb.read_fast(rgb, cx, cy) {
+            let scr = if self.nb_xian { self.nb.read_xian(rgb, cx, cy) } else { self.nb.read_fast(rgb, cx, cy) };
+            if let Some(scr) = scr {
                 self.t_trade = t;
-                let raw = NanbanReader::read_points_raw(rgb, cx, cy);
+                let raw = if self.nb_xian {
+                    NanbanReader::read_xian_raw(rgb, cx, cy)
+                } else {
+                    NanbanReader::read_points_raw(rgb, cx, cy)
+                };
                 self.nb_step(scr, raw, (cx, cy), t, &mut out);
                 return (true, out);
             }
@@ -246,6 +255,17 @@ impl Reader {
                 if let Some(scr) = self.nb.read(rgb, cx, cy) {
                     self.nb_corner = Some((cx, cy));
                     let raw = NanbanReader::read_points_raw(rgb, cx, cy);
+                    self.nb_step(scr, raw, (cx, cy), t, &mut out);
+                }
+            }
+            // 1.2.0 (2026-11-29 사용자 "서안 그래프"): 서안 동방 무역 상인 '동방 특산품 정보' 창. 남만과 같은 그래프 (161px = 100틱)
+            Some(tr) if NanbanReader::xian_at(rgb, tr.corner, tr.rows.is_empty()).is_some() => {
+                self.t_trade = t;
+                let (cx, cy) = NanbanReader::xian_at(rgb, tr.corner, tr.rows.is_empty()).unwrap();
+                if let Some(scr) = self.nb.read_xian(rgb, cx, cy) {
+                    self.nb_corner = Some((cx, cy));
+                    self.nb_xian = true;
+                    let raw = NanbanReader::read_xian_raw(rgb, cx, cy);
                     self.nb_step(scr, raw, (cx, cy), t, &mut out);
                 }
             }
@@ -324,7 +344,11 @@ impl Reader {
         // 틱 HUD: 창 오른쪽 바깥, 마지막 점(지금 값) 높이에 'N틱' (감지기와 같은 자리)
         self.tick = scr.pts.map(|p| {
             let v = raw.map_or(p[POINTS - 1] as f32, |r| r[POINTS - 1]);
-            (corner.0 + WIN_W + 10, corner.1 + tick_y(p[POINTS - 1]), v)
+            if self.nb_xian {
+                (corner.0 + X_WIN_W + 10, corner.1 + xian_tick_y(v), v)
+            } else {
+                (corner.0 + WIN_W + 10, corner.1 + tick_y(p[POINTS - 1]), v)
+            }
         });
         if self
             .nb_last

@@ -80,6 +80,23 @@ pub fn tick_y(t: u8) -> i64 {
     Y0 - (t as i64 * (Y0 - Y100) + 50) / 100
 }
 
+// ---- 서안 '동방 특산품 정보' 창 (2026-11-29 사용자 "서안 그래프": 1px 단위로 재서 틱으로 변환, 그래프 맨 위 100% = 100틱) ----
+// 동방 무역 상인 창. 남만 창과 같은 틀이지만 문화권 칸이 없고 도시는 '서안' 하나. 모서리 기준 (캡처 xian_food.png: 673,369):
+// 도시 목록 첫 줄 41, 분류 목록 첫 줄 169 (가로 칸은 남만과 같음), 그래프 세로축 x 303, 0틱 바닥 y 201 (축 끝 아래 밝은 바닥선, 남만 Y0 와 같은 규칙).
+// 점 11개 간격·세로 크기(161px = 100틱)는 남만과 같아 틱 변환도 남만과 같다 (1px ≈ 0.62틱)
+pub const XIAN: &str = "서안";
+const X_KIND_ROW0: i64 = 169;
+const X_AXIS: i64 = 303;
+const X_Y0: i64 = 201;
+/// 창 가운데 칸막이까지 (교역 창 모서리 찾기가 칸막이를 잡기도 한다, 실측 673 → 945)
+const X_DIV: i64 = 272;
+/// 서안 창 오른쪽 금테 끝까지 (틱 HUD 자리)
+pub const X_WIN_W: i64 = 578;
+/// 서안: 틱 → 점의 세로 위치 (모서리 기준)
+pub fn xian_tick_y(t: f32) -> i64 {
+    X_Y0 - (t as f64 * (Y0 - Y100) as f64 / 100.0).round() as i64
+}
+
 /// 글자 맞추기 기준 (흰 글자 그림 vs 굴림 14px)
 const TEXT_MIN: f32 = 0.75;
 const TEXT_MARGIN: f32 = 0.05;
@@ -268,8 +285,12 @@ impl NanbanReader {
 
     /// 고른 분류 (청록 줄) 이름. 같은 글자 모양은 기억해 두고 다시 맞추지 않는다
     fn read_kind(&mut self, rgb: &Rgb, cx: i64, cy: i64) -> Option<String> {
+        self.read_kind_at(rgb, cx, cy, KIND_ROW0)
+    }
+
+    fn read_kind_at(&mut self, rgb: &Rgb, cx: i64, cy: i64, row0: i64) -> Option<String> {
         for k in 0..ROWS {
-            let y = cy + KIND_ROW0 + k * ROW_H;
+            let y = cy + row0 + k * ROW_H;
             if teal_ratio(&rgb.crop(cx + LIST_X.0, y, cx + LIST_X.1, y + ROW_H)) > 0.4 {
                 let m = white(&rgb.crop(cx + NAME_X0, y, cx + LIST_X.1, y + ROW_H), 170);
                 let mut hs = std::collections::hash_map::DefaultHasher::new();
@@ -386,10 +407,61 @@ impl NanbanReader {
 
     /// 반올림 전 틱 (2026-11-26 사용자 "소수점 틱도 남겨줘": 교환비 연구용). 1px ≈ 0.62틱이라 믿을 만한 건 ±0.3틱 정도
     pub fn read_points_raw(rgb: &Rgb, cx: i64, cy: i64) -> Option<[f32; POINTS]> {
+        Self::dots_px(rgb, cx + AXIS_X, cy + Y0).map(|p| p.map(|v| v / (Y0 - Y100) as f32 * 100.0))
+    }
+
+    // ---- 서안 ----
+
+    /// 서안 창 모양인가 (모서리 기준): 세로축이 0틱~맨 위까지 어둡고, 그 바로 아래 밝은 바닥선이 가로로 이어진다.
+    /// 남만 창은 이 자리에 축·바닥선이 없다 (남만 창인지 먼저 본 뒤에 본다)
+    pub fn xian_like(rgb: &Rgb, cx: i64, cy: i64) -> bool {
+        let (ax, y0) = (cx + X_AXIS, cy + X_Y0);
+        let col = rgb.crop(ax - 1, y0 - (Y0 - Y100) + 4, ax + 2, y0 - 4);
+        if col.is_empty() || col.h < 100 {
+            return false;
+        }
+        let axis = (0..3).any(|x| (0..col.h).filter(|&y| col.px(x, y).iter().map(|&v| v as u32).sum::<u32>() < 3 * 40).count() as f64 / col.h as f64 > 0.85);
+        let base = rgb.crop(ax + 2, y0, ax + 240, y0 + 1);
+        let line = !base.is_empty() && base.data.chunks_exact(3).filter(|p| p.iter().map(|&v| v as u32).sum::<u32>() > 300).count() as f64 / base.w as f64 > 0.85;
+        axis && line
+    }
+
+    /// 교역 창 모서리로 찾은 자리 → 서안 창 모서리 (칸막이를 잡았으면 왼쪽으로 옮긴 자리). 품목 줄이 읽힌 창은 아니다
+    pub fn xian_at(rgb: &Rgb, corner: (i64, i64), rows_empty: bool) -> Option<(i64, i64)> {
+        if !rows_empty {
+            return None;
+        }
+        let (cx, cy) = corner;
+        [(cx, cy), (cx - X_DIV, cy)].into_iter().find(|&(x, y)| Self::xian_like(rgb, x, y))
+    }
+
+    /// 서안 창 읽기: 도시는 늘 '서안', 문화권 칸·도시 상태 없음 (state·list 비움). 틱 = 바닥에서 px
+    pub fn read_xian(&mut self, rgb: &Rgb, cx: i64, cy: i64) -> Option<NanbanScreen> {
+        if !Self::xian_like(rgb, cx, cy) {
+            return None;
+        }
+        Some(NanbanScreen {
+            culture: XIAN.to_string(),
+            city: Some(XIAN.to_string()),
+            kind: self.read_kind_at(rgb, cx, cy, X_KIND_ROW0),
+            state: None,
+            pts: Self::read_xian_raw(rgb, cx, cy).map(|r| r.map(|t| t.round().clamp(0.0, 100.0) as u8)),
+            list: vec![],
+        })
+    }
+
+    /// 서안 점 11개 (반올림 전 틱, 161px = 100틱)
+    pub fn read_xian_raw(rgb: &Rgb, cx: i64, cy: i64) -> Option<[f32; POINTS]> {
+        Self::dots_px(rgb, cx + X_AXIS, cy + X_Y0).map(|p| p.map(|v| v / (Y0 - Y100) as f32 * 100.0))
+    }
+
+    /// 점 11개의 높이 (바닥 y0 에서 위로 px, 소수). ax = 세로축 x
+    fn dots_px(rgb: &Rgb, ax: i64, y0b: i64) -> Option<[f32; POINTS]> {
+        let span = Y0 - Y100;
         let mut out = [0f32; POINTS];
         for (i, o) in out.iter_mut().enumerate() {
-            let x = cx + DOT_X0 + DOT_STEP * i as i64;
-            let (y0, y1) = (cy + Y100 - 6, cy + Y0 + 6);
+            let x = ax + (DOT_X0 - AXIS_X) + DOT_STEP * i as i64;
+            let (y0, y1) = (y0b - span - 6, y0b + 6);
             let c = rgb.crop(x - 4, y0, x + 5, y1);
             if c.w < 9 || c.h as i64 != y1 - y0 {
                 return None;
@@ -417,8 +489,7 @@ impl NanbanReader {
                 return None;
             }
             let ym = y0 as f64 + sy / sw;
-            let t = ((cy + Y0) as f64 - ym) / (Y0 - Y100) as f64 * 100.0;
-            *o = t as f32;
+            *o = (y0b as f64 - ym) as f32;
         }
         Some(out)
     }

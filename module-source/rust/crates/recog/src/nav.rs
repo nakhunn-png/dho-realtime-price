@@ -133,9 +133,14 @@ fn comp_mask(lab: &[u32], w: usize, c: &Comp, id: u32) -> Vec<bool> {
     v
 }
 
-/// 게임 화면(클라이언트) 부분: `rgb[oy:, ox:]`
+/// 측량 좌표·나침반·뱃머리가 모두 들어 있는 게임 화면 오른쪽 아래 크기 (가로 220·세로 310 이 가장 큼)
+const CORNER: (i64, i64) = (256, 320);
+
+/// 게임 화면(클라이언트)의 오른쪽 아래 부분: `rgb[oy:, ox:]` 중 CORNER 만큼.
+/// 세 읽기가 모두 오른쪽 아래를 기준으로 재므로 결과는 같고, 화면 전체(6MB)를 장마다 세 번 복사하지 않는다 (2026-11-30 바다 렉)
 fn client(rgb: &Rgb, off: (i64, i64)) -> Rgb {
-    rgb.crop(off.0, off.1, rgb.w as i64, rgb.h as i64)
+    let (w, h) = (rgb.w as i64, rgb.h as i64);
+    rgb.crop(off.0.max(w - CORNER.0), off.1.max(h - CORNER.1), w, h)
 }
 
 /// 게임 화면에서 측량 좌표 (x, y)를 읽는다. 측량이 꺼져 있거나 못 읽으면 None.

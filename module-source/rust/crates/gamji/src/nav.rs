@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -25,9 +26,24 @@ pub struct NavHub {
     m: Mutex<(u64, BTreeMap<Hwnd, Value>)>,
     towns: Mutex<BTreeMap<Hwnd, Value>>,
     cv: Condvar,
+    /// 지금 /api/nav 를 받고 있는 지도 수 (2026-11-30: 지도가 없으면 바다에서 좌표를 천천히 읽는다)
+    viewers: AtomicUsize,
+}
+
+/// 지도 연결 하나 (끊기면 수를 줄인다)
+struct Viewer<'a>(&'a AtomicUsize);
+impl Drop for Viewer<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl NavHub {
+    /// 지금 연결된 웹 지도 수. 지도를 닫으면 다음 보내기(좌표가 바뀔 때, 늦어도 15초 연결 유지) 때 줄어든다
+    pub fn viewers(&self) -> usize {
+        self.viewers.load(Ordering::SeqCst)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &self,
@@ -152,6 +168,8 @@ fn handle(mut s: TcpStream, hub: &NavHub) -> std::io::Result<()> {
             .as_bytes(),
     )?;
     s.set_nodelay(true)?;
+    hub.viewers.fetch_add(1, Ordering::SeqCst);
+    let _v = Viewer(&hub.viewers);
     let mut ver = u64::MAX;
     loop {
         let (v2, ships, towns) = hub.wait(ver, Duration::from_secs(15));
@@ -170,6 +188,38 @@ fn handle(mut s: TcpStream, hub: &NavHub) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 웹 지도가 붙으면 1, 닫으면(보내기가 실패하면) 0 (1.2.1: 지도가 없으면 바다에서 천천히 읽음)
+    #[test]
+    fn counts_map_viewers() {
+        use std::io::Read;
+        let hub = Arc::new(NavHub::default());
+        let port = start_server(hub.clone()).unwrap();
+        let wait = |n: usize| {
+            for _ in 0..100 {
+                if hub.viewers() == n {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(b"GET /api/nav HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        let _ = c.read(&mut buf).unwrap();
+        assert!(wait(1), "지도 연결을 못 셈");
+        drop(c);
+        // 닫힌 연결은 다음 보내기에서 끊긴다 (좌표가 바뀔 때마다 보냄)
+        for i in 0..50 {
+            hub.update(1, "a", i, i, 0.0, None, None);
+            if hub.viewers() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(wait(0), "닫힌 지도를 계속 셈");
+    }
 
     #[test]
     fn towns_ride_along_with_ships() {

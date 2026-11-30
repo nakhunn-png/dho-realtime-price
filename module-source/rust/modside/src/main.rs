@@ -195,8 +195,16 @@ const NB_MS: u64 = 15;
 const NAV_MS: u64 = 250;
 const NAV_HD_STEP: f64 = 0.5;
 const NAV_HD_JUMP: f64 = 20.0;
-const NAV_LOST_SEC: f64 = 5.0;
-static NAV_PORT: OnceLock<Option<u16>> = OnceLock::new();
+const NAV_LOST_SEC: f64 = 5.0;static NAV_PORT: OnceLock<Option<u16>> = OnceLock::new();
+
+/// 맡겨 둔 복사가 그 창(h)의 것이고 아직 살아 있으면 꺼내 준다. 아니면 그대로 둔다
+fn take_spare(spare: &mut Option<capture::WindowCapture>, h: isize) -> Option<capture::WindowCapture> {
+    if spare.as_ref().is_some_and(|c| c.hwnd == h && !c.closed()) {
+        spare.take()
+    } else {
+        None
+    }
+}
 
 /// 두 방향(도)의 차이 (-180~180)
 fn ang_diff(a: f64, b: f64) -> f64 {
@@ -911,6 +919,8 @@ fn worker(
     let mut navs: HashMap<isize, NavSt> = HashMap::new();
     // 1.0.13: 측량 클라이언트가 지금 읽는 창과 다르면 그 창을 따로 복사해 좌표만 읽는다 (창 번호, 복사, 마지막 장 시각)
     let mut nav_cap: Option<(isize, capture::WindowCapture, f64)> = None;
+    // 지난 바퀴에 웹 지도가 연결돼 있었는지 (1.2.1)
+    let mut map_was = false;
     let mut update_told: Option<String> = None;
     // 1.0.14: 마지막으로 맨 앞에 있던 게임 창 (Navigator 목록에 없어도 읽는다), 확인 시각
     let (mut last_fg, mut t_fg): (Option<isize>, f64) = (None, 0.0);
@@ -921,6 +931,11 @@ fn worker(
     while !stop.load(Ordering::SeqCst) && !GONE.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
         let t = now();
+        // 이 바퀴에서 활성에서 물러난 창의 복사 (측량 창으로 넘겨 쓰지 않으면 바퀴 끝에서 꺼진다: Drop = stop)
+        let mut spare: Option<capture::WindowCapture> = None;
+        // 2026-11-30 (1.2.1, 바다 렉): 바다에서 0.25초마다 읽는 건 웹 지도 네비 때문 → 웹 지도가 /api/nav 에 붙어 있을 때만.
+        // 지도가 없으면 바다에서도 2.5초 (바다 판단·HUD 숨기기는 그걸로 충분)
+        let map_on = nav_hub.viewers() > 0;
         // 감지기 exe 와 같이 켜져 있으면 쉰다 (5초마다 확인)
         if t - t_exe >= 5.0 {
             t_exe = t;
@@ -994,9 +1009,9 @@ fn worker(
         if !same && same_window {
             cur = want.clone();
         } else if !same {
-            if let Some(c) = cap.take() {
-                c.stop();
-            }
+            // 2026-11-30 (바다 렉, 기록에 창 바꾸기마다 복사 2~3개 새로 시작): 바로 끄지 않고 이 바퀴 동안 맡겨 둔다.
+            // 측량 창 따로 읽기가 이 창으로 오면 그대로 넘겨 쓴다 (새 복사 = 스레드·그래픽 장치·캡처를 처음부터 만들어 게임이 잠깐 끊김)
+            spare = cap.take();
             rd.reset();
             net.reset();
             seen_at = 0.0;
@@ -1021,7 +1036,15 @@ fn worker(
                         "[게임 창] 연결 · {} 세대 {} · {}×{} · pid {}",
                         w.role, w.generation, w.width, w.height, w.pid
                     ));
-                    cap = Some(capture::WindowCapture::new(w.hwnd, SLOW_MS));
+                    // 측량 창으로 따로 읽던 창이 이제 활성 창이면 그 복사를 이어 쓴다
+                    let reuse = if nav_cap.as_ref().is_some_and(|n| n.0 == w.hwnd) {
+                        log("[네비] 측량 창 따로 읽기를 본 복사로 이어 씀");
+                        nav_cap.take().map(|n| n.1)
+                    } else {
+                        take_spare(&mut spare, w.hwnd)
+                    }
+                    .filter(|c| !c.closed());
+                    cap = Some(reuse.unwrap_or_else(|| capture::WindowCapture::new(w.hwnd, SLOW_MS)));
                 }
                 None => log("[게임 창] 없음 · 화면 복사를 멈춥니다"),
             }
@@ -1057,7 +1080,10 @@ fn worker(
                 log(&format!(
                     "[네비] 측량 클라이언트(창 {h:#X})를 따로 읽어 좌표를 웹 지도에 보냅니다"
                 ));
-                nav_cap = Some((h, capture::WindowCapture::new(h, SLOW_MS), 0.0));
+                // 방금 활성에서 물러난 창이면 그 복사를 이어 쓴다 (2026-11-30)
+                let c = take_spare(&mut spare, h)
+                    .unwrap_or_else(|| capture::WindowCapture::new(h, SLOW_MS));
+                nav_cap = Some((h, c, 0.0));
             }
         }
         if let (Some((h, nc, seen)), Some(s)) = (nav_cap.as_mut(), sv.as_ref()) {
@@ -1079,7 +1105,30 @@ fn worker(
                         .entry(*h)
                         .or_default()
                         .step(&nav_hub, *h, &who, co, t, hd, bw);
-                    nc.set_interval(if on { NAV_MS } else { SLOW_MS });
+                    nc.set_interval(if on && map_on { NAV_MS } else { SLOW_MS });
+                }
+            }
+        }
+        // 웹 지도를 켜거나 끔 → 바다에 있는 창은 다음 장을 기다리지 않고 바로 간격을 바꾼다 (켜면 배가 곧바로 보이게)
+        if map_on != map_was {
+            map_was = map_on;
+            log(if map_on {
+                "[네비] 웹 지도가 연결됨 · 바다에서 0.25초마다 좌표를 읽습니다"
+            } else {
+                "[네비] 웹 지도 연결 없음 · 바다에서 2.5초마다 읽습니다"
+            });
+            let iv = if map_on { NAV_MS } else { SLOW_MS };
+            if let Some((h, nc, _)) = nav_cap.as_ref() {
+                if navs.get(h).is_some_and(|s| s.t_nav > 0.0) {
+                    nc.set_interval(iv);
+                }
+            }
+            if let (Some(tg), Some(c)) = (&cur, &cap) {
+                let now_iv = c.interval_ms();
+                if navs.get(&tg.hwnd).is_some_and(|s| s.t_nav > 0.0)
+                    && (now_iv == NAV_MS || now_iv == SLOW_MS)
+                {
+                    c.set_interval(iv);
                 }
             }
         }
@@ -1128,7 +1177,23 @@ fn worker(
         }
         seen_at = frame.at;
         rd.news_on = net.server.is_some();
-        let (open, mut events) = rd.frame(&frame.rgb, c.client_offset(), t);
+        let off = c.client_offset();
+        // 2026-11-30 (바다 렉): 바다에서는 0.25초마다 화면을 받는데, 교역 창 찾기(화면 전체 틀 맞추기)가 장마다 40ms 넘게 든다.
+        // 사용자: 측량이 켜져 있으면(바다) 교역 창은 절대 열리지 않는다 → 이 창에 측량 좌표가 보이면 교역 창·지명 읽기를 아예 안 한다
+        // (도시는 아래 at_sea 가 지운다). 좌표가 안 보이면(도착 등) 바로 원래대로 장마다 읽는다.
+        // 창마다 따로 본다: 한 캐릭터는 바다, 다른 캐릭터는 항구에서 시세를 볼 수 있다 (그 창은 좌표가 없어 그대로 읽음)
+        let sea_pre = if rd.nb_corner.is_none()
+            && navs.get(&tg.hwnd).is_some_and(|s| s.t_nav > 0.0)
+        {
+            recog::nav::read_coords(&frame.rgb, off)
+        } else {
+            None
+        };
+        let (open, mut events) = if sea_pre.is_some() {
+            (false, vec![])
+        } else {
+            rd.frame(&frame.rgb, off, t)
+        };
         for l in rd.take_log() {
             log(&l);
         }
@@ -1140,8 +1205,10 @@ fn worker(
         // 1.0.5: 웹 지도 네비. 교역 창이 열려 있지 않으면 측량 좌표를 읽는다 (감지기와 같음)
         let coords = if open {
             None
+        } else if sea_pre.is_some() {
+            sea_pre
         } else {
-            recog::nav::read_coords(&frame.rgb, c.client_offset())
+            recog::nav::read_coords(&frame.rgb, off)
         };
         // 1.0.8: 측량 좌표는 바다에서만 보인다 → 지명을 못 읽어도 앞 도시를 지우고 HUD 를 숨긴다
         if coords.is_some() {
@@ -1170,8 +1237,8 @@ fn worker(
         }
         let (hd, bw) = match coords {
             Some(_) => (
-                recog::nav::read_heading(&frame.rgb, c.client_offset()),
-                recog::nav::read_bow(&frame.rgb, c.client_offset()),
+                recog::nav::read_heading(&frame.rgb, off),
+                recog::nav::read_bow(&frame.rgb, off),
             ),
             None => (None, None),
         };
@@ -1195,7 +1262,7 @@ fn worker(
         } else if open {
             c.set_interval(FAST_MS);
         } else if sailing {
-            c.set_interval(NAV_MS);
+            c.set_interval(if map_on { NAV_MS } else { SLOW_MS });
         } else if t - rd.t_trade > 1.5 {
             c.set_interval(SLOW_MS);
         }

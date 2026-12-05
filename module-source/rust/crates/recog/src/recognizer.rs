@@ -399,7 +399,22 @@ impl Recognizer {
             if m.count() < 15 {
                 break;
             }
-            let (name, score, margin) = self.cities.best(&trim(&b, &m).unwrap());
+            let ranked = self.cities.ranked(&trim(&b, &m).unwrap());
+            let (name, score, margin) = match ranked.first() {
+                None => (None, 0.0, 0.0),
+                Some((sc, n)) => {
+                    let second = ranked.get(1);
+                    let mut mg = sc - second.map_or(0.0, |x| x.0);
+                    // 한 글자만 다른 이름 (말라가/말라카: 똑같이 그려도 1.00 대 0.966): 2위와 차이가 작아도 1위가 분명하면 쓴다
+                    // (2026-12-06 세비야 인근 시세에서 말라가가 한 번도 안 올라갔음)
+                    if let Some((s2, n2)) = second {
+                        if one_char_apart(n, n2) && sc - s2 >= 0.015 && *sc >= 0.85 {
+                            mg = mg.max(0.08);
+                        }
+                    }
+                    (Some(n.clone()), *sc, mg)
+                }
+            };
             let (px0, py0, px1, py1) = NEAR_PCT_BOX;
             let pct = self.digits.read_pct(&rgb.crop(cx + px0, cy + py0 + dy, cx + px1, cy + py1 + dy));
             let (ax0, ay0, ax1, ay1) = ARROW_BOX;
@@ -415,8 +430,22 @@ impl Recognizer {
 
     // ------------------------------------------------------------ 도시 이름 (교역 창이 없을 때 왼쪽 위)
     /// (도시명, 확신도). 확신도 1=목록과 일치, 0.9=길드 개척도시, 0.6=비슷한 이름, 0.2=목록에 없음(OCR 원문)
+    /// 이 PC의 글자 간격 (도시명으로 맞춘 값)
+    pub fn spacing(&self) -> i32 {
+        self.cities.extra
+    }
+
     pub fn read_city(&mut self, rgb: &Rgb, client_off: (i64, i64)) -> (Option<String>, f64) {
-        let crop = sub(rgb, client_off.0, client_off.1, CITY_BOX);
+        self.read_city_upto(rgb, client_off, None)
+    }
+
+    /// 3.49: cut = 지명 칸(CITY_BOX) 안에서 도시 이름이 끝나는 x. 마을 지명 '카사블랑카 (동맹국 🚩)' 의 괄호부터는 지워서 읽는다
+    /// (ally::AllyReader::read_town 이 알려 줌. 흰 국기(잉글랜드 등)가 붙으면 글자 맞추기도 글자 인식도 도시명을 못 읽었다)
+    pub fn read_city_upto(&mut self, rgb: &Rgb, client_off: (i64, i64), cut: Option<i64>) -> (Option<String>, f64) {
+        let mut crop = sub(rgb, client_off.0, client_off.1, CITY_BOX);
+        if let Some(c) = cut.filter(|c| *c > 0 && (*c as usize) < crop.w) {
+            crop = crop.crop(0, 0, c, crop.h as i64);
+        }
         let mn = crop.min_channel();
         let m = mn.gt(170.0);
         if m.count() < 30 {
@@ -486,6 +515,52 @@ impl Recognizer {
         };
         self.remember_city(key, val.clone());
         val
+    }
+
+    /// 1.4.0: 도시관리 '투자 상황' 창 머리의 도시 이름 (흰 글자, 굴림 12). 건물 안에서는 위쪽 지명이 안 보여 이것으로 도시를 안다
+    /// (2026-12-06 제노바 건물 안에서 모듈을 다시 켜 도시를 몰랐음). box = 캡처 좌표 (x0, y0, x1, y1). 목록 도시만 돌려준다
+    pub fn read_window_city(&mut self, rgb: &Rgb, b: (i64, i64, i64, i64)) -> Option<String> {
+        let crop = rgb.crop(b.0, b.1, b.2, b.3);
+        let mn = crop.min_channel();
+        let m = mn.gt(170.0);
+        if m.count() < 20 {
+            return None;
+        }
+        let mut key = b"wcity".to_vec();
+        key.extend(m.packbits());
+        if let Some(v) = self.city_cache.get(&key) {
+            return v.0.clone();
+        }
+        // 2배로 키워 흰 바탕 검은 글자로 OCR (작은 글씨)
+        let (w, h) = (m.w * 2 + 20, m.h * 2 + 20);
+        let mut img = vec![255u8; w * h * 3];
+        for y in 0..m.h * 2 {
+            for x in 0..m.w * 2 {
+                if m.data[(y / 2) * m.w + x / 2] {
+                    let i = ((y + 10) * w + x + 10) * 3;
+                    img[i..i + 3].fill(0);
+                }
+            }
+        }
+        let raw = match ocr_lines(&Rgb::new(w, h, img), 1) {
+            Ok(l) => l.first().map_or(String::new(), |l| l.0.split_whitespace().collect::<Vec<_>>().join(" ")),
+            Err(e) => {
+                self.warn_ocr(&e);
+                String::new()
+            }
+        };
+        let raw = clean_city(raw.trim());
+        let hit = if self.cities.contains(&raw) {
+            Some(raw)
+        } else if raw.is_empty() {
+            None
+        } else {
+            close_match(&raw, &self.cities.names, 0.75)
+                .or_else(|| close_match_jamo(&raw, &self.cities.names, 0.85))
+                .cloned()
+        };
+        self.remember_city(key, (hit.clone(), if hit.is_some() { 1.0 } else { 0.0 }));
+        hit
     }
 
     /// 목록 도시명이 안 맞으면 글자 간격을 바꿔 다시 맞춰 본다. 맞는 간격을 찾으면 모든 이름 비교에 쓴다
@@ -793,6 +868,12 @@ impl Recognizer {
 }
 
 /// `re.split(r"\s*[(\[{（]", raw)[0].strip()`
+/// 글자 수가 같고 한 글자만 다름 (말라가/말라카)
+fn one_char_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    a.len() == b.len() && a.iter().zip(&b).filter(|(x, y)| x != y).count() == 1
+}
+
 fn clean_city(raw: &str) -> String {
     let end = raw.find(['(', '[', '{', '（']).unwrap_or(raw.len());
     raw[..end].trim().to_string()

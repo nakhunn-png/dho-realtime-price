@@ -591,6 +591,11 @@ fn event_json(ev: &Event, server: &Option<String>) -> Value {
     match ev {
         Event::City(c) => json!({ "kind": "city", "city": c }),
         Event::Note(m) => json!({ "kind": "note", "text": m }),
+        Event::Ally { city, kind, nation } => json!({ "kind": "ally", "server": server, "city": city, "type": kind, "nation": nation, "ready": server.is_some() }),
+        Event::Share { city, rows } => json!({
+            "kind": "share", "server": server, "city": city, "ready": server.is_some(),
+            "rows": rows.iter().map(|(n, p)| json!([n, p])).collect::<Vec<_>>(),
+        }),
         Event::News { city, texts } => {
             json!({ "kind": "news", "server": server, "city": city, "texts": texts, "ready": server.is_some() })
         }
@@ -679,6 +684,48 @@ fn hud_say(h: &Hud, data: &Value) {
             vec![p(data["text"].as_str().unwrap_or(""), fg)],
             2500,
         ),
+        // 1.4.0 마을 국적: 값이 바뀌어 올렸을 때만 ('카사블랑카 동맹국 잉글랜드 · 공유 서버에 등록')
+        Some("ally") => {
+            if data["changed"] == true {
+                h.say(
+                    "ally",
+                    vec![
+                        hud::city(data["city"].as_str().unwrap_or("")),
+                        p(format!(" {} {}", data["type"].as_str().unwrap_or(""), data["nation"].as_str().unwrap_or("")), fg),
+                        p(" · 공유 서버에 등록", MUTED),
+                    ],
+                    3000,
+                );
+            }
+        }
+        // 1.4.0 도시관리 투자 상황: 올릴 때마다 '카사블랑카 국가별 영향력 잉글랜드 39% · 포르투갈 24% … · 공유 서버에 등록'
+        Some("share") => {
+            let rows = data["rows"].as_array().cloned().unwrap_or_default();
+            let top: Vec<String> = rows
+                .iter()
+                .take(3)
+                .map(|r| format!("{} {}%", r[0].as_str().unwrap_or(""), r[1].as_i64().unwrap_or(0)))
+                .collect();
+            if data["ready"] != true {
+                h.say("share", vec![p("서버를 몰라 국가별 영향력을 올리지 않습니다", WARN)], 4000);
+            } else if data["uploaded"].is_string() {
+                // 보인 줄의 합이 100% 가 안 되면 목록 아래에 국가가 더 있다 (2026-12-06 제노바: 위 6줄 합 48%)
+                let sum: i64 = rows.iter().map(|r| r[1].as_i64().unwrap_or(0)).sum();
+                let mut parts = vec![
+                    hud::city(data["city"].as_str().unwrap_or("")),
+                    p(" 국가별 영향력 ", fg),
+                    p(top.join(" · "), hud::FG),
+                    p(" · 공유 서버에 등록", MUTED),
+                ];
+                // 10개국을 다 읽었으면 합이 97% 여도 끝 (반올림, 2026-12-06 세우타 38+34+16+9 = 97 인데 안내가 계속 떴음)
+                if rows.len() >= recog::ally::NATIONS.len() {
+                    parts.push(p(" · 10개국 모두", hud::FG));
+                } else if sum < 98 {
+                    parts.push(p(" · 목록을 아래로 내리면 나머지 국가도 등록", WARN));
+                }
+                h.say("share", parts, 5000);
+            }
+        }
         // 0.10.0 교역소 대사: 올렸을 때만 짧게
         Some("news") => {
             let n = data["uploaded"].as_u64().unwrap_or(0);
@@ -1496,6 +1543,20 @@ fn worker(
                 d["by"] = json!(by);
                 d["uploaded"] = json!(to);
             }
+            // 1.4.0 도시 국적: 마을 지명 '(동맹국 🚩)' · 도시관리 '투자 상황' 영향력
+            if let (Event::Ally { city: ac, kind, nation }, Some(srv)) = (ev, &net.server) {
+                if let Some((to, changed)) = up.ally(srv, ac, kind, nation, &by) {
+                    log(&format!("[국적] {to} {ac} {kind} {nation} · 등록자 {by}"));
+                    d["uploaded"] = json!(to);
+                    d["changed"] = json!(changed);
+                }
+            }
+            if let (Event::Share { city: sc, rows }, Some(srv)) = (ev, &net.server) {
+                let to = up.share(srv, sc, rows, &by);
+                let txt: Vec<String> = rows.iter().map(|(n, p)| format!("{n} {p}%")).collect();
+                log(&format!("[영향력] {srv} {sc} {} · 등록자 {by} → {}", txt.join(", "), to.as_deref().unwrap_or("못 올림")));
+                d["uploaded"] = json!(to);
+            }
             if let (Event::News { city: nc, texts }, Some(srv)) = (ev, &net.server) {
                 let n = up.news(srv, nc, texts);
                 log(&format!(
@@ -1630,7 +1691,13 @@ fn file_test(paths: &[String]) {
             println!("{p}: 읽기 실패 (PNG만)");
             continue;
         };
-        rd.reset();
+        // KEEP=1: 그림 사이에 읽던 것을 버리지 않는다 (마을 그림 → 투자 상황 그림처럼 이어서 볼 때)
+        if std::env::var("KEEP").is_err() {
+            rd.reset();
+        }
+        if let Ok(c) = std::env::var("CITY") {
+            rd.set_city_for_test(&c);
+        }
         for _ in 0..2 {
             t += 2.0;
             let (open, evs) = rd.frame(&rgb, (2, 39), t);

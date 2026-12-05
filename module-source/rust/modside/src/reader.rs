@@ -107,6 +107,10 @@ pub enum Event {
         states: Vec<(String, String)>,
         seen: bool,
     },
+    /// 1.4.0 (2026-12-05 사용자): 마을 지명 '카사블랑카 (동맹국 🚩)' / '(영지 🚩)'. 1.5초마다 (같은 값을 다시 올릴지는 upload.rs 가 정함)
+    Ally { city: String, kind: String, nation: String },
+    /// 1.4.0 도시관리 '투자 상황' 영향력: 창을 연 동안 본 국가 모두 (많은 순). 바뀔 때만
+    Share { city: String, rows: Vec<(String, i64)> },
 }
 
 pub struct Reader {
@@ -144,6 +148,25 @@ pub struct Reader {
     /// 틱 HUD: (캡처 x, 캡처 y = 마지막 점 높이, 틱). 남만 창이 자리 잡았을 때만 Some
     /// 1.0.10 (2026-11-27 사용자 "hud에 소숫점도"): 틱은 소수 (반올림 전 값, 못 읽으면 정수)
     pub tick: Option<(i64, i64, f32)>,
+    // ---- 도시 국적 (1.4.0, 감지기 3.49 와 같음) ----
+    ally: recog::ally::AllyReader,
+    /// 지난 지명 읽기의 마을 표시 ('동맹국'|'영지', 국가 번호, 도시명 끝 x)
+    town_ally: Option<(String, usize, i64)>,
+    inv_at: Option<(i64, i64)>,
+    inv_city: Option<String>,
+    inv_acc: std::collections::BTreeMap<usize, i64>,
+    inv_prev: Vec<(usize, i64)>,
+    inv_sent: Option<std::collections::BTreeMap<usize, i64>>,
+    /// 마지막으로 알린 마을 국적 (도시, 종류, 국가 번호) 과 시각. 같은 값은 30분에 한 번만 (전에는 1.5초마다 Navigator 에 보냄)
+    ally_told: Option<((String, String, usize), f64)>,
+    /// 올리지 않는 도시라 건너뛴 투자 상황 창 (같은 까닭은 기록에 한 번만)
+    inv_skip: Option<(Option<String>, Option<String>)>,
+    /// 올리지 않는 도시의 창을 연 동안 까닭을 HUD 로 알렸는가 (창을 닫으면 false)
+    inv_told_skip: bool,
+    /// 투자 상황 창이 보이는가 (올리지 않는 도시 포함)
+    inv_vis: bool,
+    /// 지역이 유럽인 도시 (유럽 밖·고정 도시는 국적을 올리지 않음)
+    europe: std::collections::HashSet<String>,
 }
 
 impl Reader {
@@ -178,6 +201,18 @@ impl Reader {
             nb_last: None,
             nb_seen: None,
             tick: None,
+            ally: recog::ally::AllyReader::new(),
+            town_ally: None,
+            inv_at: None,
+            inv_city: None,
+            inv_acc: Default::default(),
+            inv_prev: vec![],
+            inv_sent: None,
+            ally_told: None,
+            inv_skip: None,
+            inv_told_skip: false,
+            inv_vis: false,
+            europe: crate::config::europe_cities(),
         }
     }
 
@@ -207,9 +242,16 @@ impl Reader {
         self.tick = None;
     }
 
+    /// 시험용 (--file, CITY=…): 마을 지명 없이 그 도시에 있는 것으로
+    pub fn set_city_for_test(&mut self, c: &str) {
+        self.city = Some(c.to_string());
+        self.sea = false;
+    }
+
     pub fn take_log(&mut self) -> Vec<String> {
         let mut v = std::mem::take(&mut self.r.log);
         v.append(&mut self.nb.log);
+        v.append(&mut self.ally.log);
         v
     }
 
@@ -231,7 +273,14 @@ impl Reader {
             }
             self.nb_reset();
         }
-        let trade = self.r.read_trade(rgb, off);
+        let mut trade = self.r.read_trade(rgb, off);
+        // 2026-12-06 세우타 저녁: 배경이 어두우면 '투자 상황' 창 테두리를 품목 없는 교역 창으로 잡았다 → 투자 상황 창이면 교역 창이 아님
+        if trade.as_ref().is_some_and(|tr| tr.rows.is_empty() && NanbanReader::window_at(rgb, tr.corner, true).is_none()) {
+            let center = (off.0 + (rgb.w as i64 - 2 * off.0) / 2, off.1 + (rgb.h as i64 - off.1 - off.0) / 2);
+            if self.ally.invest_at(rgb, self.inv_at, center).is_some() {
+                trade = None;
+            }
+        }
         let open = trade.is_some();
         match trade {
             None => {
@@ -242,9 +291,17 @@ impl Reader {
                 self.noted = None;
                 self.nb_reset();
                 self.t_resend = t;
+                // 1.4.0 도시관리 '투자 상황' 창: 보이는 동안은 교역 창처럼 빠르게 (목록을 내리면 아래 국가도 읽는다)
+                let inv = self.invest_step(rgb, off, &mut out);
+                if inv {
+                    self.t_trade = t;
+                }
                 if t - self.t_city >= CITY_EVERY {
                     self.t_city = t;
                     self.city_step(rgb, off, &mut out);
+                }
+                if inv {
+                    return (true, out);
                 }
             }
             // 무역 상인 '남만무역정보' 창 (교역 창과 같은 모서리 틀, 품목 줄이 없고 그래프 세로축이 보임)
@@ -397,7 +454,11 @@ impl Reader {
     }
 
     fn city_step(&mut self, rgb: &Rgb, off: (i64, i64), out: &mut Vec<Event>) {
-        let (name, conf) = self.r.read_city(rgb, off);
+        // 1.4.0: 마을 지명 '카사블랑카 (동맹국 🚩)' → 괄호 앞까지만 도시명으로 읽는다 (흰 국기가 붙으면 도시명을 못 읽었다)
+        let b = recog::recognizer::CITY_BOX;
+        self.ally.set_extra(self.r.spacing());
+        self.town_ally = self.ally.read_town(&rgb.crop(off.0 + b.0, off.1 + b.1, off.0 + b.2, off.1 + b.3));
+        let (name, conf) = self.r.read_city_upto(rgb, off, self.town_ally.as_ref().map(|v| v.2));
         self.blank = if name.is_none() { self.blank + 1 } else { 0 };
         let now = match name {
             Some(n) if conf >= 0.6 && !n.is_empty() => Some(n),
@@ -419,12 +480,99 @@ impl Reader {
             self.city = now.clone();
             out.push(Event::City(now));
         }
+        if let (Some(c), Some((k, n, _))) = (&self.city, &self.town_ally) {
+            let key = (c.clone(), k.clone(), *n);
+            let t = self.t_city;
+            let told = self.ally_told.as_ref().is_some_and(|(o, at)| *o == key && t - at < 1800.0);
+            if recog::ally::city_wanted(c, &self.europe) && !told {
+                self.ally_told = Some((key, t));
+                out.push(Event::Ally { city: c.clone(), kind: k.clone(), nation: recog::ally::NATIONS[*n].to_string() });
+            }
+        }
+    }
+
+    /// 1.4.0 도시관리 '투자 상황' 창 (감지기 collector.rs `invest_step` 과 같음). 창이 보이면 true.
+    /// 연속 2번 같은 줄만 쓰고, 창을 연 동안 본 국가를 모아 바뀔 때마다 알린다
+    fn invest_step(&mut self, rgb: &Rgb, off: (i64, i64), out: &mut Vec<Event>) -> bool {
+        let center = (off.0 + (rgb.w as i64 - 2 * off.0) / 2, off.1 + (rgb.h as i64 - off.1 - off.0) / 2);
+        let Some((x, y)) = self.ally.invest_at(rgb, self.inv_at, center) else {
+            self.inv_told_skip = false;
+            self.inv_vis = false;
+            if self.inv_at.take().is_some() {
+                self.inv_prev.clear();
+                self.inv_acc.clear();
+                self.inv_sent = None; // 다시 열면 같은 값이어도 다시 올리고 HUD 로 알린다
+            }
+            return false;
+        };
+        self.inv_vis = true;
+        // 창 머리의 도시 이름이 먼저 (2026-12-06: 건물 안에서 모듈을 켜면 위쪽 지명이 안 보여 도시를 몰랐음)
+        let b = recog::ally::HDR_BOX;
+        let head = self.r.read_window_city(rgb, (x + b.0, y + b.1, x + b.2, y + b.3));
+        if let Some(h) = &head {
+            if self.city.as_ref() != Some(h) {
+                self.city = Some(h.clone());
+                self.sea = false;
+                out.push(Event::City(Some(h.clone())));
+            }
+        }
+        let opened = self.inv_at.is_none();
+        let Some(city) = head.clone().or_else(|| self.city.clone()).filter(|c| recog::ally::city_wanted(c, &self.europe)) else {
+            if opened && self.inv_skip.as_ref() != Some(&(head.clone(), self.city.clone())) {
+                self.inv_skip = Some((head.clone(), self.city.clone()));
+                self.ally.log.push(format!("[투자 상황] 창 ({x},{y}) · 머리 도시 {head:?} · 지금 도시 {:?} → 올리지 않는 도시 (유럽 밖·고정 도시) 또는 도시 모름", self.city));
+            }
+            // 창을 열 때마다 한 번: 왜 등록하지 않는지 HUD 로 (세비야 = 에스파냐 본거지 늘 100%)
+            if !self.inv_told_skip {
+                self.inv_told_skip = true;
+                if let Some(why) = head.clone().or_else(|| self.city.clone()).and_then(|c| recog::ally::skip_reason(&c)) {
+                    out.push(Event::Note(why));
+                }
+            }
+            self.inv_at = None;
+            return false;
+        };
+        if opened {
+            // 2026-12-06 사용자: 세우타에서 HUD 가 안 떠 올라갔는지 모름 → 창을 찾으면 바로 알린다
+            self.ally.log.push(format!("[투자 상황] 창 ({x},{y}) · 머리 도시 {head:?} · {city}"));
+            out.push(Event::Note(format!("{city} 투자 상황 · 국가별 영향력을 읽는 중")));
+        }
+        if self.inv_city.as_ref() != Some(&city) {
+            self.inv_city = Some(city.clone());
+            self.inv_acc.clear();
+            self.inv_sent = None;
+        }
+        self.inv_at = Some((x, y));
+        let rows = self.ally.rows_at(rgb, x, y);
+        let same = rows == self.inv_prev;
+        if !same {
+            let txt: Vec<String> = rows.iter().map(|(n, p)| format!("{} {p}", recog::ally::NATIONS[*n])).collect();
+            self.ally.log.push(format!("[투자 상황] 읽은 줄 {}개: {}", rows.len(), txt.join(", ")));
+        }
+        self.inv_prev = rows.clone();
+        if !same || rows.len() < 3 {
+            return true;
+        }
+        for (n, p) in rows {
+            self.inv_acc.insert(n, p);
+        }
+        if self.inv_sent.as_ref() == Some(&self.inv_acc) {
+            return true;
+        }
+        self.inv_sent = Some(self.inv_acc.clone());
+        let mut share: Vec<(String, i64)> = self.inv_acc.iter().map(|(n, p)| (recog::ally::NATIONS[*n].to_string(), *p)).collect();
+        share.sort_by(|a, b| b.1.cmp(&a.1));
+        out.push(Event::Share { city, rows: share });
+        true
     }
 
     /// 1.0.8: 게임 화면 HUD(위 줄·알림)를 숨길 때 = 도시를 모름, 또는 지명 칸이 BLANK_N 번 연속 비었음 (바다·화면 전환)
     /// 도시는 그대로 둔다 (같은 도시 지명이 다시 보이면 '도착' 알림 없이 HUD 만 다시 보인다)
     pub fn hud_hidden(&self) -> bool {
-        self.city.is_none() || self.blank >= BLANK_N
+        // 1.4.0: 도시관리 '투자 상황' 창이 지명 칸을 가려 blank 가 쌓여도, 창이 열려 있는 동안은 HUD 를 보인다
+        // (2026-12-06 사용자: 영향력 등록 HUD 가 안 뜸 — 숨김 상태라 알림이 버려졌음)
+        // inv_vis: 올리지 않는 도시(세비야)의 창도 — 그 HUD 가 숨김 상태에 버려졌음 (2026-12-06)
+        self.city.is_none() || (self.blank >= BLANK_N && !self.inv_vis)
     }
 
     /// 1.0.8: 측량 좌표가 보임 = 바다. 바다 지명을 못 읽어도 앞 도시를 지운다

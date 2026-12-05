@@ -115,6 +115,20 @@ fn names(txt: &str, key: &str) -> Vec<String> {
 }
 
 /// (품목 이름, 도시 이름)
+/// 2026-12-06 사용자 "유럽 이외에는 동맹항 표시하지 않음": 지역이 '유럽…' 인 도시 이름
+pub fn europe_cities() -> std::collections::HashSet<String> {
+    let v: Value = serde_json::from_str(CITIES_JSON).expect("도시 목록");
+    v["cities"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|c| c["region"].as_str().is_some_and(|r| r.starts_with("유럽")))
+                .filter_map(|c| c["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn load_names() -> (Vec<String>, Vec<String>) {
     (names(GOODS_JSON, "goods"), names(CITIES_JSON, "cities"))
 }

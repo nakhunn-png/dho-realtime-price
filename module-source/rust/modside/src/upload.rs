@@ -29,6 +29,8 @@ pub struct Uploader {
     nb_sent: HashMap<(String, String, String), (String, i64)>,
     /// 교역소 대사: (서버, 도시) → 지금 목록 (최근이 앞)
     news: HashMap<(String, String), Vec<Value>>,
+    /// 1.4.0 마을 국적: (서버, 도시) → ('동맹국 잉글랜드', 올린 시각)
+    ally_sent: HashMap<(String, String), (String, i64)>,
 }
 
 /// 남만무역정보: 같은 값은 1분 안에 다시 올리지 않는다.
@@ -64,7 +66,44 @@ impl Uploader {
             last_price: HashMap::new(),
             nb_sent: HashMap::new(),
             news: HashMap::new(),
+            ally_sent: HashMap::new(),
         }
+    }
+
+    /// 1.4.0 (감지기 3.49 store.rs `report_ally` 와 같음): servers/{서버}/cities/{도시}/ally = {k, n, at, by}.
+    /// 바뀌었거나 30분 지났을 때만. (올린 서버, 값이 바뀌었나)
+    pub fn ally(&mut self, server: &str, city: &str, kind: &str, nation: &str, by: &str) -> Option<(String, bool)> {
+        let cl = self.cloud.clone()?;
+        if is_guild_city(city) {
+            return None;
+        }
+        let target = TEST_SERVER.unwrap_or(server).to_string();
+        let t = now();
+        let v = format!("{kind} {nation}");
+        let k = (target.clone(), city.to_string());
+        let old = self.ally_sent.get(&k).cloned();
+        if old.as_ref().is_some_and(|(o, at)| *o == v && t - at < 1800) {
+            return None;
+        }
+        self.ally_sent.insert(k, (v.clone(), t));
+        let mut up = Map::new();
+        up.insert(format!("servers/{}/cities/{}/ally", fkey(&target), fkey(city)), json!({ "k": kind, "n": nation, "at": t, "by": by }));
+        cl.put(up);
+        Some((target, old.is_none_or(|(o, _)| o != v)))
+    }
+
+    /// 1.4.0 servers/{서버}/cities/{도시}/share = {v: {국가: %}, at, by} (보인 국가만, 다음에 읽을 때까지 그대로)
+    pub fn share(&mut self, server: &str, city: &str, rows: &[(String, i64)], by: &str) -> Option<String> {
+        let cl = self.cloud.clone()?;
+        if is_guild_city(city) {
+            return None;
+        }
+        let target = TEST_SERVER.unwrap_or(server).to_string();
+        let v: Map<String, Value> = rows.iter().map(|(n, p)| (n.clone(), json!(p))).collect();
+        let mut up = Map::new();
+        up.insert(format!("servers/{}/cities/{}/share", fkey(&target), fkey(city)), json!({ "v": v, "at": now(), "by": by }));
+        cl.put(up);
+        Some(target)
     }
 
     pub fn ready(&self) -> bool {

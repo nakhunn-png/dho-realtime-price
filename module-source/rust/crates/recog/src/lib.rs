@@ -5,6 +5,7 @@
 //! - 가격·%: 게임 숫자 글자 틀과 글자 단위 비교
 //! - 교역소 주인 대사: 정해진 대사를 굴림 14px로 그려 낱말 단위 비교 (못 맞추면 글자 인식)
 //! - 구입/매각 구분, 목록에 없는 지명: Windows 내장 한국어 글자 인식
+pub mod ally;
 pub mod arrows;
 pub mod cv;
 pub mod digits;

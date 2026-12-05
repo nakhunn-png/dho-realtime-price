@@ -17,6 +17,9 @@ pub struct Config {
     pub addrs: Vec<(String, String)>,
     /// 게임 서버 IP 대역 → 서버 ("1.2.3.10-19": "헬레네")
     pub ranges: Vec<(String, String)>,
+    /// 복제 DB (2026-12-05: 무료 DB 동시 연결 100개 한도 → 같은 내용을 B~E 프로젝트에도 올린다). (apiKey, databaseURL)
+    /// None = config.js 에 mirrors 줄이 없음
+    pub mirrors: Option<Vec<(String, String)>>,
 }
 
 /// `key\s*:\s*<open>...<close>` 의 안쪽 (처음 맞는 곳)
@@ -61,7 +64,11 @@ fn pairs(s: &str, ok: impl Fn(char) -> bool) -> Vec<(String, String)> {
 }
 
 pub fn read_config() -> Option<Config> {
-    let txt = CONFIG_JS;
+    parse_config(CONFIG_JS)
+}
+
+/// config.js 글 → 설정 (실행 파일 안의 것, 또는 사이트에서 새로 받은 것)
+pub fn parse_config(txt: &str) -> Option<Config> {
     let s = |k: &str| {
         block(txt, k, '"', '"')
             .map(|v| v.trim().to_string())
@@ -80,6 +87,17 @@ pub fn read_config() -> Option<Config> {
         ranges: block(txt, "ranges", '{', '}')
             .map(|b| pairs(b, |c| c.is_ascii_digit() || c == '.' || c == '-'))
             .unwrap_or_default(),
+        // mirrors: ["apiKey|databaseURL", ...]
+        mirrors: block(txt, "mirrors", '[', ']').map(|b| {
+            quoted(b)
+                .into_iter()
+                .filter_map(|m| {
+                    let (k, u) = m.split_once('|')?;
+                    let (k, u) = (k.trim(), u.trim().trim_end_matches('/'));
+                    (!k.is_empty() && u.starts_with("https://")).then(|| (k.to_string(), u.to_string()))
+                })
+                .collect()
+        }),
     };
     (!cfg.api_key.is_empty() && !cfg.database_url.is_empty()).then_some(cfg)
 }
@@ -99,4 +117,23 @@ fn names(txt: &str, key: &str) -> Vec<String> {
 /// (품목 이름, 도시 이름)
 pub fn load_names() -> (Vec<String>, Vec<String>) {
     (names(GOODS_JSON, "goods"), names(CITIES_JSON, "cities"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mirrors_from_builtin_config() {
+        let c = super::read_config().expect("config.js");
+        assert!(c.database_url.contains("real-time-dho-default-rtdb"));
+        assert!(c.api_key.starts_with("AIza"));
+        let m = c.mirrors.expect("mirrors 줄");
+        assert_eq!(m.len(), 4);
+        assert!(m.iter().all(|(k, u)| k.starts_with("AIza") && u.starts_with("https://real-time-dho-")));
+        assert!(m.iter().all(|(_, u)| u != &c.database_url));
+    }
+    #[test]
+    fn no_mirrors_line() {
+        let c = super::parse_config(r#"apiKey: "k", databaseURL: "https://x""#).unwrap();
+        assert!(c.mirrors.is_none());
+    }
 }

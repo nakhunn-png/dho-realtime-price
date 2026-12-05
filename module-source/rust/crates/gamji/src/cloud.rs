@@ -245,7 +245,14 @@ pub struct Cloud {
     auth_path: PathBuf,
     auth: Mutex<Auth>,
     tx: Mutex<Sender<Map<String, Value>>>,
+    /// 원래 DB(A)면 true. 복제 DB 실패는 HUD 실패 횟수(FAILS)에 넣지 않는다
+    primary: bool,
+    /// 복제 DB (2026-12-05): 원래 DB에 올리는 것을 똑같이 받는다. 저마다 로그인·스레드·다시 보내기가 따로라 하나가 느려도 다른 곳을 막지 않는다
+    mirrors: Mutex<Vec<Arc<Cloud>>>,
 }
+
+/// 복제 DB 목록을 새로 받아 오는 곳 (실행 파일 안의 목록보다 이쪽이 우선. 사이트만 고치면 감지기·모듈을 다시 만들 필요 없음)
+const SITE_CONFIG: &str = "https://real-time-dho.web.app/config.js";
 
 fn now() -> f64 {
     crate::collector::now()
@@ -254,6 +261,49 @@ fn now() -> f64 {
 impl Cloud {
     /// 올릴 내용을 모아 백그라운드에서 PATCH 한다. 실패하면 모아 두었다가 다시 보낸다.
     pub fn start(api_key: &str, db_url: &str, auth_path: PathBuf) -> Arc<Cloud> {
+        let c = Self::start_one(api_key, db_url, auth_path, true);
+        // 복제 DB: 실행 파일 안의 config.js 목록으로 바로 시작하고, 사이트의 config.js 를 받으면 그 목록으로 바꾼다
+        if let Some(list) = crate::config::read_config().and_then(|c| c.mirrors) {
+            c.set_mirrors(&list);
+        }
+        let c2 = c.clone();
+        std::thread::spawn(move || {
+            for wait in [0u64, 60, 300] {
+                std::thread::sleep(Duration::from_secs(wait));
+                if let Ok(b) = http("GET", SITE_CONFIG, None) {
+                    if let Some(list) = crate::config::parse_config(&String::from_utf8_lossy(&b)).and_then(|c| c.mirrors) {
+                        c2.set_mirrors(&list);
+                    }
+                    return;
+                }
+            }
+        });
+        c
+    }
+
+    /// 복제 DB 목록을 바꾼다. 이미 있는 것(같은 DB 주소)은 그대로 둔다
+    fn set_mirrors(&self, list: &[(String, String)]) {
+        let mut ms = self.mirrors.lock().unwrap();
+        let keep: Vec<Arc<Cloud>> = list
+            .iter()
+            .filter(|(_, u)| u.trim_end_matches('/') != self.db)
+            .map(|(k, u)| {
+                let u = u.trim_end_matches('/');
+                ms.iter().find(|m| m.db == u).cloned().unwrap_or_else(|| {
+                    // 로그인 정보는 DB마다 따로: fb_auth.json 옆에 fb_auth_<DB 이름>.json
+                    let name = u.trim_start_matches("https://").split('.').next().unwrap_or("m").to_string();
+                    let ap = self.auth_path.with_file_name(format!("fb_auth_{name}.json"));
+                    Self::start_one(k, u, ap, false)
+                })
+            })
+            .collect();
+        if keep.len() != ms.len() || keep.iter().zip(ms.iter()).any(|(a, b)| a.db != b.db) {
+            println!("[클라우드] 복제 DB {}곳에도 올립니다", keep.len());
+        }
+        *ms = keep; // 빠진 것은 더 받지 않는다 (스레드는 남지만 보낼 것이 없어 기다리기만 함)
+    }
+
+    fn start_one(api_key: &str, db_url: &str, auth_path: PathBuf, primary: bool) -> Arc<Cloud> {
         let refresh = std::fs::read(&auth_path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -273,6 +323,8 @@ impl Cloud {
                 refresh,
             }),
             tx: Mutex::new(tx),
+            primary,
+            mirrors: Mutex::new(Vec::new()),
         });
         let c2 = c.clone();
         std::thread::spawn(move || c2.run(rx));
@@ -354,6 +406,9 @@ impl Cloud {
 
     /// DB 맨 위 기준 경로 → 값 묶음을 올릴 줄에 넣는다
     pub fn put(&self, item: Map<String, Value>) {
+        for m in self.mirrors.lock().unwrap().iter() {
+            let _ = m.tx.lock().unwrap().send(item.clone());
+        }
         let _ = self.tx.lock().unwrap().send(item);
     }
 
@@ -429,15 +484,23 @@ impl Cloud {
             match res {
                 Ok(_) => {
                     if ok != Some(true) {
-                        println!("[클라우드] 연결됨 — 시세를 공유 서버에 올립니다");
+                        if self.primary {
+                            println!("[클라우드] 연결됨 — 시세를 공유 서버에 올립니다");
+                        } else {
+                            println!("[클라우드] 복제 DB 연결됨: {}", self.db);
+                        }
                     }
                     ok = Some(true);
                     pending.clear();
                 }
                 Err(e) => {
                     if ok != Some(false) {
-                        println!("[클라우드] 올리기 실패 (나중에 다시 시도): {e}");
-                        FAILS.fetch_add(1, Ordering::Relaxed);
+                        if self.primary {
+                            println!("[클라우드] 올리기 실패 (나중에 다시 시도): {e}");
+                            FAILS.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            println!("[클라우드] 복제 DB 올리기 실패 (나중에 다시 시도) {}: {e}", self.db);
+                        }
                     }
                     ok = Some(false);
                     if e.code == 401 {
@@ -479,5 +542,31 @@ mod net_tests {
         )
         .unwrap_err();
         assert_eq!(e.code, 404);
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    /// 진짜 올리기: 시험 서버 도시 하나의 seen 을 A~E 모두에 올리고 공개 주소로 다시 읽는다 (cargo test -- --ignored mirror)
+    #[test]
+    #[ignore]
+    fn mirror_upload() {
+        let cfg = crate::config::read_config().unwrap();
+        let auth = std::env::temp_dir().join("dho_mirror_test").join("fb_auth.json");
+        let c = super::Cloud::start(&cfg.api_key, &cfg.database_url, auth);
+        let t = (crate::collector::now() as u64).to_string();
+        let mut up = serde_json::Map::new();
+        up.insert("seen".into(), serde_json::json!(t.parse::<u64>().unwrap()));
+        c.push("시험", "복제시험", up, serde_json::Map::new());
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        let mut dbs = vec![cfg.database_url.clone()];
+        dbs.extend(cfg.mirrors.unwrap().into_iter().map(|(_, u)| u));
+        for db in dbs {
+            let url = format!("{db}/servers/{}/cities/{}/seen.json", super::fkey("시험"), super::fkey("복제시험"));
+            let url = url.replace("시험", "%EC%8B%9C%ED%97%98").replace("복제%EC%8B%9C%ED%97%98", "%EB%B3%B5%EC%A0%9C%EC%8B%9C%ED%97%98");
+            let b = super::http("GET", &url, None).unwrap();
+            println!("{db} → {}", String::from_utf8_lossy(&b));
+            assert_eq!(String::from_utf8_lossy(&b).trim(), t);
+        }
     }
 }

@@ -30,7 +30,6 @@ mod hud;
 #[path = "../../crates/gamji/src/nav.rs"]
 #[allow(dead_code)]
 mod nav;
-mod nb;
 mod reader;
 mod upload;
 
@@ -46,6 +45,17 @@ static HUD: OnceLock<Hud> = OnceLock::new();
 /// 모듈 설정 '게임 화면 알림 끄기' (1.0.1) = 패널 'HUD 끄기' (1.0.4). 켜면 위 줄·알림을 숨긴다 (읽기·올리기는 그대로).
 /// 1.0.4: 남만 그래프 틱 HUD 는 켜 두어도 보인다
 static HUD_OFF: AtomicBool = AtomicBool::new(false);
+
+/// 1.4.3 (2026-12-11 사용자 "시세모듈 자체의 on off"): 패널 맨 위 스위치 (storage ui.off). 끄면 감지기 exe 가 켜져 있을 때처럼
+/// 게임 창을 읽지 않는다 → 캡처·도시/시세 읽기·올리기·HUD·남만 틱·네비 좌표 모두 멈춤. 웹 지도 열기·캐릭터 이름 저장은 그대로
+static POWER_OFF: AtomicBool = AtomicBool::new(false);
+
+fn set_power_off(v: &Value) {
+    let off = v.as_bool().unwrap_or(false);
+    if POWER_OFF.swap(off, Ordering::Relaxed) != off {
+        log(if off { "[전원] 모듈 꺼짐 · 화면 읽기·올리기·HUD 멈춤" } else { "[전원] 모듈 켜짐" });
+    }
+}
 
 /// 1.0.8: 새 모듈 버전 (service update.js 가 storage ui.update 를 보고 보냄). Navigator 알림은 켤 때 한 번이라 놓치기 쉬워,
 /// 도시에서 게임 화면 HUD 가 보일 때 한 번 알린다
@@ -187,6 +197,8 @@ use std::time::Duration;
 
 const FAST_MS: u64 = 100;
 const SLOW_MS: u64 = 2500;
+/// 2026-12-11: 육지에서 도시를 아직 모를 때
+const CITY_MS: u64 = 500;
 /// 남만무역정보 창이 열려 있을 때 (분류를 방향키로 넘기면 0.03초마다 바뀜, 감지기와 같음)
 const NB_MS: u64 = 15;
 // ---------- 1.0.5 웹 지도 네비 (2026-11-25 사용자: "모듈을 켜도 우리 웹 앱에서도 네비게이션 기능이 작동하도록") ----------
@@ -925,6 +937,10 @@ fn worker(
         }
     ));
     let (mut checked, mut city): (bool, Option<String>) = (false, None);
+    // 2026-12-11 (사용자 "마을을 인식하는데 너무 오래 걸림"): 클라이언트를 바꿀 때마다 도시를 버리고 다시 읽어서,
+    // 바꾼 창에 교역 창이 이미 열려 있으면(지명 칸이 도움말로 가려짐) 창을 닫을 때까지 도시를 몰랐다.
+    // 창(hwnd)마다 마지막으로 읽은 도시를 기억해 두고 돌아오면 이어 쓴다. 지명이 보이면 바로 다시 읽어 고치고, 바다·접속 바뀜이면 지운다
+    let mut city_mem: HashMap<isize, String> = HashMap::new();
     // 등록자: 왼쪽 위 함대 목록의 자기 이름 (교역 창이 없을 때 5초마다 읽는다)
     let (mut chr, mut t_chr): (Option<String>, f64) = (None, 0.0);
     name_file_init(&data);
@@ -995,7 +1011,9 @@ fn worker(
                 }
             }
         }
-        let mut want = if paused == Some(true) {
+        // 1.4.3: 모듈을 꺼 둔 것도 쉬는 것과 같이 (게임 창을 주지 않음)
+        let idle = paused == Some(true) || POWER_OFF.load(Ordering::Relaxed);
+        let mut want = if idle {
             None
         } else {
             target.lock().unwrap().clone()
@@ -1003,7 +1021,7 @@ fn worker(
         // 1.0.14 (2026-11-28 다른 PC: Navigator 가 라이거냥이 클라이언트를 hud·survey 어디에도 주지 않아 그 창은 아예 안 읽혔다):
         // 맨 앞에 띄운 게임 창(제목 '대항해시대 온라인')을 기억해 두고, Navigator 가 준 창과 다르면 그 창을 직접 읽는다.
         // 브라우저 등 다른 창이 앞에 와도 그 게임 창이 살아 있고 최소화가 아니면 계속 읽는다
-        if paused == Some(true) {
+        if idle {
             last_fg = None;
         } else {
             if t - t_fg >= 0.3 {
@@ -1083,6 +1101,11 @@ fn worker(
                         "[게임 창] 연결 · {} 세대 {} · {}×{} · pid {}",
                         w.role, w.generation, w.width, w.height, w.pid
                     ));
+                    if let Some(c) = city_mem.get(&w.hwnd).cloned() {
+                        rd.restore_city(&c);
+                        city = Some(c.clone());
+                        emit(None, json!({ "kind": "city", "city": c }));
+                    }
                     // 측량 창으로 따로 읽던 창이 이제 활성 창이면 그 복사를 이어 쓴다
                     let reuse = if nav_cap.as_ref().is_some_and(|n| n.0 == w.hwnd) {
                         log("[네비] 측량 창 따로 읽기를 본 복사로 이어 씀");
@@ -1099,7 +1122,7 @@ fn worker(
         }
         // 1.0.13 (사용자 "네비 좌표는 측량을 켠 클라이언트에서"): 시세·도시·이름은 활성 창(cur)에서, 웹 지도 네비 좌표는
         // Navigator 가 알려 준 측량 원본 클라이언트(survey)에서 읽는다. 둘이 같은 창이면 아래 본 복사에서 같이 읽는다
-        let sv = if paused == Some(true) {
+        let sv = if idle {
             None
         } else {
             survey.lock().unwrap().clone()
@@ -1193,6 +1216,7 @@ fn worker(
             // 1.0.14: 다시 붙은 직후 서버를 처음 읽은 것은 접속이 바뀐 게 아니다 → 이어 온 이름 확인을 지우지 않는다
             let keep_name = std::mem::take(&mut carried) && before.is_none();
             if !keep_name {
+                city_mem.remove(&tg.hwnd);
                 // 접속이 바뀌면(캐릭터 바꾸기·서버 이동) 이름 확인을 처음부터 (0.6.3, 2026-11-22: 에이레네 티아마트 → 헬레네 캐릭터로 바꾼 뒤
                 // 첫 시세가 이름 칸을 다시 보기 전에 '티아마트'로 올라갔음). 다시 맞춰 볼 때까지 등록자는 '미확인'
                 if verified.is_some() || chr.is_some() {
@@ -1265,6 +1289,17 @@ fn worker(
             }
         }
         hud.set_sea(rd.hud_hidden());
+        match &rd.city {
+            Some(c) => {
+                if city_mem.get(&tg.hwnd) != Some(c) {
+                    city_mem.insert(tg.hwnd, c.clone());
+                }
+            }
+            None if rd.sea => {
+                city_mem.remove(&tg.hwnd);
+            }
+            None => {}
+        }
         // 1.0.8: 새 버전 알림 (도시에서 HUD 가 보일 때, 버전마다 이 실행에서 한 번)
         if !rd.hud_hidden() && !HUD_OFF.load(Ordering::Relaxed) {
             let v = UPDATE_V.lock().unwrap().clone();
@@ -1310,6 +1345,9 @@ fn worker(
             c.set_interval(FAST_MS);
         } else if sailing {
             c.set_interval(if map_on { NAV_MS } else { SLOW_MS });
+        } else if rd.city.is_none() && !rd.sea && net.server.is_some() {
+            // 2026-12-11: 육지에서 도시를 아직 모르면 0.5초마다 (입항 직후 교역소로 바로 들어가도 지명을 놓치지 않게)
+            c.set_interval(CITY_MS);
         } else if t - rd.t_trade > 1.5 {
             c.set_interval(SLOW_MS);
         }
@@ -1873,6 +1911,7 @@ fn main() {
     ));
     set_name(&hello["input"]["character"]);
     set_hud_off(&hello["input"]["hudOff"]);
+    set_power_off(&hello["input"]["off"]);
     hud::set_pos(pos_of(&hello["input"]["hudPos"]), false);
     hud::set_style(hud::Style::from_json(&hello["input"]["hudStyle"]), false);
     write_line(&json!({ "t": "ready" }));
@@ -1937,6 +1976,8 @@ fn main() {
                     set_name(&line["data"]["character"]);
                 } else if line["data"]["kind"] == "hud" {
                     set_hud_off(&line["data"]["off"]);
+                } else if line["data"]["kind"] == "power" {
+                    set_power_off(&line["data"]["off"]);
                 } else if line["data"]["kind"] == "hudpos" {
                     hud::set_pos(pos_of(&line["data"]), true);
                 } else if line["data"]["kind"] == "hudstyle" {

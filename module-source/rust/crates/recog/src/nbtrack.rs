@@ -1,10 +1,11 @@
-//! 남만무역정보 창 화면을 언제 쓰나 — 감지기 gamji/src/collector.rs `NbTrack` 을 그대로 옮겼다 (0.10.0, 2026-11-23 사용자 "방식은 exe 와 같아").
+//! 남만무역정보 창 화면을 언제 쓰나 (2026-11-19 사용자 보고 두 가지). 감지기(gamji collector)와 모듈 사이드카(modside reader)가
+//! 같이 쓴다 — 2026-12-11 두 곳에 똑같이 있던 NbTrack 을 여기 하나로 모음.
 //!
 //! ① 도시를 누르면 왼쪽 목록은 바로 바뀌지만 오른쪽('도시 상태'·그래프)은 조금 뒤에 바뀐다 → 도시가 바뀌면 화면이 NB_SETTLE_SEC 동안
 //!    그대로이고 오른쪽이 바꾸기 직전과 달라야 쓴다 (똑같으면 NB_STALE_SEC 까지 기다림).
 //! ② 같은 도시에서 분류를 바꾸면 그래프는 바로 바뀐다. 도시가 자리 잡은 뒤엔 분류가 바뀐 첫 화면을 바로 쓴다.
 //!    단 그래프가 앞 분류와 똑같으면 (잘못 읽었을 수도) 자리 잡을 때까지 기다린다
-use recog::nanban::{KINDS, NanbanScreen, POINTS};
+use crate::nanban::{KINDS, NanbanScreen, POINTS};
 use std::collections::HashMap;
 
 pub const NB_SETTLE_SEC: f64 = 0.6;

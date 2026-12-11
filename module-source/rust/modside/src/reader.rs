@@ -14,7 +14,7 @@
 //!   남만 창이 열려 있으면 그 자리만 빠르게 읽는다 (교역 창 읽기 건너뜀). `tick` = 틱 HUD 자리 (캡처 좌표, 마지막 점 높이)
 //!
 //! 지금 범위 밖 (감지기에만 있음): 목록에 없는 도시, 캐릭터 별, 네비.
-use crate::nb::NbTrack;
+use recog::nbtrack::NbTrack;
 use recog::nanban::{NanbanReader, NanbanScreen, POINTS, WIN_W, X_WIN_W, tick_y, xian_tick_y};
 use recog::text::is_guild_city;
 use recog::{Pct, Recognizer, Rgb, TradeScreen};
@@ -25,6 +25,7 @@ use std::collections::HashMap;
 pub const NEWS_EVERY: f64 = 3.0;
 
 pub const CITY_EVERY: f64 = 1.5;
+pub const CITY_FAST: f64 = 0.45;
 /// 1.0.8: 지명 칸이 이만큼 연속 비면 (1.5초 간격 → 약 3초) 바다로 보고 HUD 를 숨긴다
 pub const BLANK_N: u32 = 2;
 pub const RESEND_SEC: f64 = 60.0;
@@ -242,6 +243,12 @@ impl Reader {
         self.tick = None;
     }
 
+    /// 2026-12-11: 이 창에서 전에 읽어 둔 도시를 이어 쓴다 (클라이언트 바꾸기). 지명이 보이면 다음 읽기에서 고친다
+    pub fn restore_city(&mut self, c: &str) {
+        self.city = Some(c.to_string());
+        self.sea = false;
+    }
+
     /// 시험용 (--file, CITY=…): 마을 지명 없이 그 도시에 있는 것으로
     pub fn set_city_for_test(&mut self, c: &str) {
         self.city = Some(c.to_string());
@@ -296,7 +303,8 @@ impl Reader {
                 if inv {
                     self.t_trade = t;
                 }
-                if t - self.t_city >= CITY_EVERY {
+                // 2026-12-11: 도시를 아직 모르면 0.5초마다 읽는다 (알면 1.5초)
+                if t - self.t_city >= if self.city.is_none() && !self.sea { CITY_FAST } else { CITY_EVERY } {
                     self.t_city = t;
                     self.city_step(rgb, off, &mut out);
                 }

@@ -13,6 +13,7 @@ pub mod font;
 pub mod icons;
 pub mod names;
 pub mod nanban;
+pub mod nbtrack;
 pub mod nav;
 pub mod ocr;
 pub mod owner_font;

@@ -267,9 +267,10 @@ impl Recognizer {
                 pr = self.read_price_tier(&strip);
             }
             if sel {
-                // 매각 창의 선택 행은 글자가 굵어져 숫자를 잘못 읽으므로(2,950→2060) 쓰지 않는다.
-                // 시세 창의 선택 행(인근 시세를 보려고 누른 품목)은 숫자가 그대로라 읽을 수 있다: 아주 확실할 때만 쓴다
-                pr = if scr.kind == "market" { self.digits.read(&strip, Some(SEL_DIGIT_SCORE)).map(|(p, c)| (p, Pct::Num(c))) } else { None };
+                // 선택 행(청록 배경)은 글자 옆 흐린 점까지 한 글자로 잘려 폭이 1 넓어, 보통 틀로는 2,950→2,990(0.58)처럼 틀렸다.
+                // 틀 옆에 빈 칸을 붙인 틀로도 비교해 읽고(0.98), 아주 확실할 때만 쓴다
+                // (2026-12-12 폴라리스 세비야 호필 45,700 (120%) 선택 행이 버려져 인근 도시만 올라갔음)
+                pr = self.digits.read_sel(&strip, Some(SEL_DIGIT_SCORE)).map(|(p, c)| (p, Pct::Num(c)));
             }
             match (name_ok, pr) {
                 (true, Some((price, pct))) => scr.rows.push(TradeRow {

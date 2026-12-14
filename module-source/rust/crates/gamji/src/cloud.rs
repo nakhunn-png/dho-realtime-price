@@ -413,6 +413,7 @@ impl Cloud {
     }
 
     /// updates: {"seen": 1, "prices/후추/sell": {...}, "news": [...]} (도시 기준 상대 경로), extra: DB 맨 위 기준 경로 (등록 기록 log/...)
+    /// '인근 도시 시세'는 sell_near_fields 로 칸마다 따로 써서, 직접 본 가격(price·ppct)을 지우지 않는다
     pub fn push(
         &self,
         server: &str,
@@ -427,6 +428,38 @@ impl Cloud {
             .collect();
         item.extend(extra);
         self.put(item);
+    }
+
+    /// 인근 도시 시세 한 줄을 올릴 칸들 (도시 기준 상대 경로 prices/{품목}/sell/{칸}).
+    /// sell 을 통째로 바꾸지 않고 pct·at·by·near·tr·col 만 바꾼다 → 그 도시에서 직접 본 price·ppct 는 남는다.
+    /// 웹·모듈은 ppct == pct 일 때만 가격을 보여 준다 (2026-12-12 사용자: %가 같으면 가격을 놔두자).
+    /// price: 이 PC가 같은 %로 직접 본 가격을 기억하면 그 가격(그때는 ppct 도 같이 쓴다)
+    pub fn sell_near_fields(good: &str, pct: i64, arrow: Option<(&str, &str)>, at: i64, by: &str, price: Option<i64>) -> Map<String, Value> {
+        let base = format!("prices/{}/sell", fkey(good));
+        let mut m = Map::new();
+        let mut put = |k: &str, v: Value| {
+            m.insert(format!("{base}/{k}"), v);
+        };
+        put("pct", json!(pct));
+        put("tier", Value::Null); // 전에 '염가' 같은 시세 단어였으면 지운다
+        put("at", json!(at));
+        put("by", json!(by));
+        put("near", json!(true));
+        match arrow {
+            Some((tr, col)) => {
+                put("tr", json!(tr));
+                put("col", json!(col));
+            }
+            None => {
+                put("tr", Value::Null);
+                put("col", Value::Null);
+            }
+        }
+        if let Some(p) = price {
+            put("price", json!(p));
+            put("ppct", json!(pct));
+        }
+        m
     }
 
     fn patch(&self, tok: &str, body: &Map<String, Value>) -> Result<Value, HttpError> {
@@ -448,9 +481,9 @@ impl Cloud {
             };
             match got {
                 Ok(item) => {
-                    pending.extend(item);
+                    merge_pending(&mut pending, item);
                     while let Ok(more) = rx.try_recv() {
-                        pending.extend(more); // 한꺼번에 묶어서 한 번에 보냄
+                        merge_pending(&mut pending, more); // 한꺼번에 묶어서 한 번에 보냄
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -513,9 +546,81 @@ impl Cloud {
     }
 }
 
+/// 도시 상태 최초 수집 시각을 news 옆 nf/{대사} 에 칸마다 둔다 (감지기 3.53·모듈 1.4.6, 2026-12-14 사용자).
+/// 구버전은 news 목록을 통째로 덮어써 first 를 지우지만 nf 는 모르므로 남는다. 웹은 news 항목에 first 가 없으면 nf 를 본다
+pub fn news_first_fields(list: &[Value]) -> Map<String, Value> {
+    let mut m = Map::new();
+    for n in list {
+        if let (Some(text), Some(first)) = (n["text"].as_str(), n["first"].as_i64()) {
+            m.insert(format!("nf/{}", fkey(text)), json!(first));
+        }
+    }
+    m
+}
+
+/// 올릴 묶음에 새 값들을 더한다. Firebase 는 한 번의 PATCH 안에 'a/b' 와 'a/b/c' 처럼 겹치는 경로가 있으면 통째로 거절하므로,
+/// 나중 값이 이기게 합친다: 새 경로가 묶음의 경로를 품으면 그 아래 것들을 지우고, 묶음의 경로 안에 들어가면 그 값 속에 써 넣는다.
+/// (2026-12-12 인근 시세를 칸마다 따로 쓰면서 생김: 직접 본 'prices/X/sell' 과 인근 'prices/X/sell/pct' 가 한 묶음에 들어갈 수 있다)
+pub fn merge_pending(pending: &mut Map<String, Value>, item: Map<String, Value>) {
+    for (k, v) in item {
+        let under = |p: &str, q: &str| q.len() > p.len() && q.starts_with(p) && q.as_bytes()[p.len()] == b'/';
+        pending.retain(|p, _| !under(&k, p)); // 새 값이 통째로 덮는 아래 경로
+        let parent = pending.keys().find(|p| under(p, &k)).cloned();
+        match parent {
+            Some(p) => {
+                // 묶음에 이미 있는 큰 값 속 칸 하나를 고친다 (null 이면 그 칸을 지움)
+                let rest: Vec<&str> = k[p.len() + 1..].split('/').collect();
+                set_in(pending.get_mut(&p).unwrap(), &rest, v);
+            }
+            None => {
+                pending.insert(k, v);
+            }
+        }
+    }
+}
+
+fn set_in(cur: &mut Value, segs: &[&str], v: Value) {
+    if !cur.is_object() {
+        *cur = Value::Object(Map::new());
+    }
+    let o = cur.as_object_mut().unwrap();
+    match segs {
+        [last] => {
+            if v.is_null() {
+                o.remove(*last);
+            } else {
+                o.insert(last.to_string(), v);
+            }
+        }
+        [first, rest @ ..] => set_in(o.entry(first.to_string()).or_insert(Value::Null), rest, v),
+        [] => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_overlapping_paths() {
+        let mut p = Map::new();
+        // 직접 본 값 → 그 위에 인근 값 칸들: 큰 값 속으로 들어가고 가격은 남는다
+        merge_pending(&mut p, json!({"s/c/prices/X/sell": {"pct": 120, "price": 45700, "ppct": 120, "tr": "down", "at": 1, "by": "a"}}).as_object().unwrap().clone());
+        merge_pending(&mut p, Cloud::sell_near_fields("X", 120, None, 2, "b", None).into_iter().map(|(k, v)| (format!("s/c/{k}"), v)).collect());
+        assert_eq!(p.len(), 1);
+        let s = &p["s/c/prices/X/sell"];
+        assert_eq!((s["pct"].clone(), s["price"].clone(), s["ppct"].clone(), s["by"].clone(), s["near"].clone()), (json!(120), json!(45700), json!(120), json!("b"), json!(true)));
+        assert!(s.get("tr").is_none());
+        // 인근 칸들 → 그 뒤 직접 본 값이 통째로 덮는다
+        let mut q = Map::new();
+        merge_pending(&mut q, Cloud::sell_near_fields("X", 110, Some(("up", "#d17821")), 1, "b", None).into_iter().map(|(k, v)| (format!("s/c/{k}"), v)).collect());
+        merge_pending(&mut q, json!({"s/c/prices/X/sell": {"pct": 120, "price": 45700, "ppct": 120, "at": 2, "by": "a"}}).as_object().unwrap().clone());
+        assert_eq!(q.len(), 1);
+        assert_eq!(q["s/c/prices/X/sell"]["price"], json!(45700));
+        // 이름이 앞부분만 같은 다른 품목은 건드리지 않는다
+        merge_pending(&mut q, json!({"s/c/prices/X2/sell": {"pct": 90}}).as_object().unwrap().clone());
+        assert_eq!(q.len(), 2);
+    }
 
     #[test]
     fn keys() {

@@ -28,6 +28,8 @@ pub struct NavHub {
     cv: Condvar,
     /// 지금 /api/nav 를 받고 있는 지도 수 (2026-11-30: 지도가 없으면 바다에서 좌표를 천천히 읽는다)
     viewers: AtomicUsize,
+    /// 이 프로그램 이름·버전 (감지기 3.53 · 모듈 1.4.6 부터). 웹은 이 칸이 없으면 구버전으로 보고 업데이트 안내를 띄운다 (2026-12-14)
+    app: Mutex<Option<(String, String)>>,
 }
 
 /// 지도 연결 하나 (끊기면 수를 줄인다)
@@ -39,6 +41,11 @@ impl Drop for Viewer<'_> {
 }
 
 impl NavHub {
+    /// 이 프로그램 이름(감지기·에이레네·모듈)과 버전. 웹 지도에 보내는 값마다 같이 보낸다
+    pub fn set_app(&self, app: &str, ver: &str) {
+        *self.app.lock().unwrap() = Some((app.to_string(), ver.to_string()));
+    }
+
     /// 지금 연결된 웹 지도 수. 지도를 닫으면 다음 보내기(좌표가 바뀔 때, 늦어도 15초 연결 유지) 때 줄어든다
     pub fn viewers(&self) -> usize {
         self.viewers.load(Ordering::SeqCst)
@@ -178,7 +185,15 @@ fn handle(mut s: TcpStream, hub: &NavHub) -> std::io::Result<()> {
         } else {
             ver = v2;
             s.write_all(
-                format!("data: {}\n\n", json!({ "ships": ships, "towns": towns })).as_bytes(),
+                {
+                    let mut o = json!({ "ships": ships, "towns": towns });
+                    if let Some((a, v)) = hub.app.lock().unwrap().clone() {
+                        o["app"] = json!(a);
+                        o["ver"] = json!(v);
+                    }
+                    format!("data: {o}\n\n")
+                }
+                .as_bytes(),
             )?;
         }
         s.flush()?;
@@ -219,6 +234,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(wait(0), "닫힌 지도를 계속 셈");
+    }
+
+    /// 3.53: 웹이 구버전 안내를 띄울지 정하도록 보내는 값마다 이름·버전이 붙는다
+    #[test]
+    fn sends_app_version() {
+        use std::io::Read;
+        let hub = Arc::new(NavHub::default());
+        hub.set_app("감지기", "3.53");
+        let port = start_server(hub.clone()).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(b"GET /api/nav HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 512];
+        while !String::from_utf8_lossy(&got).contains("data: ") {
+            let n = c.read(&mut buf).unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+        while !String::from_utf8_lossy(&got).contains("\n\n{") && !String::from_utf8_lossy(&got).ends_with("\n\n") {
+            let n = c.read(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        let s = String::from_utf8_lossy(&got);
+        assert!(s.contains("\"app\":\"감지기\"") && s.contains("\"ver\":\"3.53\""), "{s}");
     }
 
     #[test]

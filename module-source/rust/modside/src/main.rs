@@ -313,6 +313,8 @@ fn local_hms() -> String {
 // Navigator SDK에는 외부 주소를 여는 API가 없어서 sidecar가 연다. 주소는 고정 (메시지로 받은 주소는 쓰지 않음), 2초에 한 번만
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
+/// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
+pub const MODULE_VERSION: &str = "1.4.6";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -973,6 +975,7 @@ fn worker(
     let mut t_exe = 0.0;
     // 1.0.5: 웹 지도 네비. 서버는 처음 한 번 (감지기 exe 가 먼저 38765 를 쓰고 있으면 다음 번호)
     let nav_hub = Arc::new(nav::NavHub::default());
+    nav_hub.set_app("모듈", MODULE_VERSION); // 1.4.6: 웹이 구버전 안내를 띄울지 정한다
     let port = nav::start_server(nav_hub.clone());
     log(&match port {
         Some(p) => format!("[네비] 웹 지도용 127.0.0.1:{p} 열림"),

@@ -14,6 +14,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// 인근 시세가 직접 본 가격을 지우지 않게 (ppct·칸마다 쓰기). 웹 priceOk 와 함께 켠다. 1.4.5 는 꺼 둠, 1.4.6 부터 켬 (2026-12-14 사용자)
+const KEEP_PRICE: bool = true;
+
 /// Some(이름) 이면 진짜 서버 대신 이 이름의 서버 경로에 올린다
 pub const TEST_SERVER: Option<&str> = None; // 0.6.0 (2026-11-22 사용자 "진짜 서버에도 올라가는지 확인"): 진짜 서버로. 다시 시험하려면 Some("시험")
 /// 같은 값의 등록 기록(log)은 10분에 한 번 (감지기와 같음)
@@ -124,6 +127,9 @@ impl Uploader {
             let mut rec = Map::new();
             rec.insert(key.into(), pv.clone());
             rec.insert("price".into(), json!(r.price));
+            if let (true, Pct::Num(n)) = (KEEP_PRICE, &r.pct) {
+                rec.insert("ppct".into(), json!(n)); // 가격을 본 때의 % (인근 시세가 %만 바꿔도 같으면 가격을 그대로 보여 줌)
+            }
             if let Some((tr, col)) = &r.arrow {
                 rec.insert("tr".into(), json!(tr));
                 rec.insert("col".into(), json!(col));
@@ -155,6 +161,7 @@ impl Uploader {
                 l.insert("good".into(), json!(r.name));
                 l.insert(key.into(), pv);
                 l.insert("price".into(), json!(r.price));
+                l.insert("v".into(), json!(format!("모듈 {}", crate::MODULE_VERSION))); // 1.4.6: 업로더 버전 (관리자 집계)
                 log.insert(
                     format!("log/{}/{}", fkey(&target), log_key()),
                     Value::Object(l),
@@ -273,8 +280,10 @@ impl Uploader {
             {
                 continue; // 이미 맨 위에 있는 최근 소식
             }
+            // 1.4.5 (2026-12-14 사용자): 맨 위 소식이 다시 수집되면 처음 수집한 시각(first)을 이어 간다. 다른 소식 뒤에 다시 나오면 새로 시작
+            let first = list.first().filter(|f| text_of(f) == *s).map(|f| f["first"].as_i64().or(f["at"].as_i64()).unwrap_or(t)).unwrap_or(t);
             list.retain(|n| text_of(n) != *s);
-            list.insert(0, json!({ "text": s, "at": t }));
+            list.insert(0, json!({ "text": s, "at": t, "first": first }));
             added += 1;
         }
         list.retain(|n| t - n["at"].as_i64().unwrap_or(0) < NEWS_TTL);
@@ -282,6 +291,7 @@ impl Uploader {
         list.truncate(NEWS_KEEP);
         if added > 0 {
             let mut up = Map::new();
+            up.extend(crate::cloud::news_first_fields(list)); // 1.4.6: 구버전이 news 를 덮어써도 최초 수집 시각이 남게
             up.insert("news".into(), Value::Array(list.clone()));
             cl.push(&target, city, up, Map::new());
         }
@@ -298,25 +308,33 @@ impl Uploader {
             let mut rec = Map::new();
             rec.insert("pct".into(), json!(n.pct));
             let k = (target.clone(), n.city.clone(), n.good.clone());
+            let mut known = None;
             if let Some((p, price, at)) = self.last_price.get(&k)
                 && *p == n.pct
                 && t - at < 3600
             {
                 rec.insert("price".into(), json!(price));
+                known = Some(*price);
             }
             if let Some((tr, col)) = &n.arrow {
                 rec.insert("tr".into(), json!(tr));
                 rec.insert("col".into(), json!(col));
             }
             rec.insert("near".into(), json!(true));
-            let mut sell = rec.clone();
-            sell.insert("at".into(), json!(t));
-            sell.insert("by".into(), json!(by));
-            let mut up = Map::new();
-            up.insert(
-                format!("prices/{}/sell", fkey(&n.good)),
-                Value::Object(sell),
-            );
+            // 1.4.5: sell 을 통째로 바꾸지 않고 칸마다 (그 도시에서 직접 본 가격·ppct 는 남음)
+            let arrow = n.arrow.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+            let up = if KEEP_PRICE {
+                Cloud::sell_near_fields(&n.good, n.pct, arrow, t, by, known)
+            } else {
+                // 1.4.4 까지와 같이 sell 을 통째로 (웹이 ppct 를 보고 가격을 거를 때까지)
+                let _ = (arrow, known);
+                let mut sell = rec.clone();
+                sell.insert("at".into(), json!(t));
+                sell.insert("by".into(), json!(by));
+                let mut m = Map::new();
+                m.insert(format!("prices/{}/sell", fkey(&n.good)), Value::Object(sell));
+                m
+            };
             let mut log = Map::new();
             let same = self
                 .last_log
@@ -331,6 +349,7 @@ impl Uploader {
                 l.insert("by".into(), json!(by));
                 l.insert("city".into(), json!(n.city));
                 l.insert("good".into(), json!(n.good));
+                l.insert("v".into(), json!(format!("모듈 {}", crate::MODULE_VERSION)));
                 log.insert(
                     format!("log/{}/{}", fkey(&target), log_key()),
                     Value::Object(l),

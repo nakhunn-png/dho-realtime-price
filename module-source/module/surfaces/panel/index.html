@@ -1,0 +1,128 @@
+<main class="panel">
+  <header class="head">
+    <h1>실시간 시세공유</h1>
+    <label class="sw power" title="끄면 화면 읽기·시세 올리기·HUD·지도 말풍선이 모두 멈춥니다 (설정·웹 지도 열기는 그대로)"><input type="checkbox" id="powerOn" role="switch" checked><i></i><span id="powerTxt">켜짐</span></label>
+    <button id="site" type="button" class="siteBtn" title="real-time-dho.web.app 을 기본 브라우저로 엽니다"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="8" cy="8" rx="2.7" ry="6.3" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1.9 6h12.2M1.9 10h12.2" stroke="currentColor" stroke-width="1.2"/></svg><span>웹 지도 열기</span><b>↗</b></button>
+  </header>
+  <p id="offNote" class="offNote" hidden>모듈이 꺼져 있어요. 화면 읽기·시세 올리기·HUD·지도 말풍선이 모두 멈췄어요. 위 스위치로 다시 켜요.</p>
+  <div id="upd" class="upd" hidden><span id="updText"></span><button id="updBtn" type="button">업데이트</button></div>
+  <div id="notice" class="notice" hidden><b>공지</b><span id="noticeText" class="txt" title="누르면 펼치기"></span><button id="noticeMore" type="button" class="mini" title="웹사이트 커뮤니티에서 보기">커뮤니티 ↗</button></div>
+  <nav class="tabs">
+    <button type="button" data-tab="map" class="on">시세 지도</button>
+    <button type="button" data-tab="nb">남만무역</button>
+    <button type="button" data-tab="set" class="gear" title="지도 말풍선, HUD 색·크기·위치, 캐릭터 이름"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M6.9 1h2.2l.4 1.9 1.2.5 1.6-1.1 1.6 1.6-1.1 1.6.5 1.2 1.9.4v2.2l-1.9.4-.5 1.2 1.1 1.6-1.6 1.6-1.6-1.1-1.2.5-.4 1.9H6.9l-.4-1.9-1.2-.5-1.6 1.1-1.6-1.6 1.1-1.6-.5-1.2L1 9.1V6.9l1.9-.4.5-1.2-1.1-1.6 1.6-1.6 1.6 1.1 1.2-.5zM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z"/></svg><span>설정</span><i class="dot" id="setDot" hidden></i></button>
+  </nav>
+
+  <section class="map" data-pane="map">
+    <h2>시세 지도</h2>
+    <p class="hint">교역품을 고르면 기준 이상인 도시에 말풍선이 뜹니다. 말풍선 켜기·표시는 설정에서.</p>
+    <label class="minOpt">시세가 <input id="min" type="number" min="50" max="300" step="1" value="100" inputmode="numeric" aria-label="말풍선 기준 %">% 이상이면 말풍선 보기</label>
+    <div class="row">
+      <select id="server" aria-label="서버">
+        <option value="auto">접속한 서버</option>
+        <option value="헬레네">헬레네</option>
+        <option value="폴라리스">폴라리스</option>
+        <option value="에이레네">에이레네</option>
+      </select>
+      <div class="search">
+        <input id="q" type="text" placeholder="교역품 검색 (ㅁㅇㅅ, adt도 됨)" autocomplete="off" spellcheck="false" aria-label="교역품 검색">
+        <ul id="suggest" class="suggest" hidden></ul>
+      </div>
+    </div>
+
+    <div class="lineHead"><span>고른 교역품 <b id="pickN"></b></span>
+      <span class="heads">
+        <button id="clear" type="button" class="mini">모두 끄기</button>
+      </span>
+    </div>
+    <div id="picked" class="chips"></div>
+
+    <div class="lineHead"><span>즐겨찾기 <small>누르면 켜고 끕니다 · ☆로 더하기</small></span></div>
+    <div id="favs" class="chips"></div>
+
+    <p id="status" class="status">교역품을 검색해 주세요.</p>
+    <ol id="top" class="top"></ol>
+  </section>
+
+  <section class="nb" data-pane="nb" hidden>
+    <div class="row">
+      <select id="nbServer" aria-label="남만무역 서버">
+        <option value="auto">접속한 서버</option>
+        <option value="헬레네">헬레네</option>
+        <option value="폴라리스">폴라리스</option>
+        <option value="에이레네">에이레네</option>
+      </select>
+      <button id="nbReload" type="button" class="mini">새로고침</button>
+      <span id="nbAt" class="hint nbAt"></span>
+    </div>
+    <div id="nbCities" class="nbCities"></div>
+    <div id="nbHead" class="nbHead"></div>
+    <div id="nbSearch" class="nbSearch" hidden><input id="nbQ" type="text" placeholder="교역품 이름 (ㅇㄹㄱ, dfr 도 됨)" autocomplete="off" spellcheck="false" aria-label="추천 여부를 볼 교역품"><div id="nbSearchOut"></div></div>
+    <div id="nbRec" class="nbRec"></div>
+    <div id="nbRows" class="nbRows"></div>
+    <p class="hint">줄을 누르면 그래프 · 남만무역정보 창을 열면 자동으로 올라갑니다.</p>
+  </section>
+
+  <section class="set" data-pane="set" hidden>
+    <!-- 1.4.3 (2026-12-11 사용자): 지도 말풍선·내성항·동맹항 표시를 시세 지도 탭에서 설정으로 옮김 (id 그대로라 main.js 는 그대로) -->
+    <div class="setHead"><h2>지도 말풍선</h2>
+      <label class="sw" title="끄면 Navigator 지도에서 말풍선을 모두 숨깁니다 (고른 교역품은 그대로)"><input type="checkbox" id="show" role="switch" checked><i></i><span id="showTxt">켜짐</span></label>
+    </div>
+    <div class="optRow bubbleOpts">
+      <label class="nsOpt" title="아이콘 왼쪽 아래 '내' = 내성항 (이 도시 교역소가 같은 분류를 팖)"><input type="checkbox" id="ns" checked><i>내</i>내성항 표시</label>
+      <label class="nsOpt" title="말풍선 오른쪽 끝 국기 = 동맹국·영지·본거지"><input type="checkbox" id="ally" checked>동맹항 표시</label>
+      <button id="bubbleReset" type="button" class="mini">말풍선 위치 초기화</button>
+    </div>
+    <!-- 1.4.7 (2026-12-21 사용자): 웹 설정과 같은 말풍선 문화권·국가, 사라지는 시간 -->
+    <div class="fRow bubbleOpts"><span class="fK">문화권</span><div class="fchips" id="sphChips"></div></div>
+    <div class="fRow bubbleOpts"><span class="fK">국가</span><div class="fchips" id="natChips"></div></div>
+    <div class="fRow bubbleOpts"><span class="fK"></span><div class="fchips">
+      <label class="nsOpt" title="고른 나라의 동맹항도 말풍선"><input type="checkbox" id="natAlly" checked>동맹항 포함</label>
+      <label class="nsOpt" title="제노바·스톡홀름·상트 페테르부르크·사그레스·프랑크 프루트"><input type="checkbox" id="natNpc" checked>NPC 국가 항구</label>
+    </div></div>
+    <div class="fRow"><span class="fK">사라지는 시간</span><div class="fchips">
+      <label class="expBox" title="이 시간이 지난 매각 시세는 말풍선에서 사라집니다 (1~1440분, 기본 180)">시세 <input type="number" id="expSell" min="1" max="1440" step="1" inputmode="numeric">분</label>
+      <label class="expBox" title="이 시간이 지난 남만 재고는 남만무역 탭에서 '—'로 보입니다 (1~1440분, 기본 180)">남만 <input type="number" id="expNb" min="1" max="1440" step="1" inputmode="numeric">분</label>
+    </div></div>
+
+    <div class="setHead sep"><h2>게임 화면 HUD</h2>
+      <label class="sw" title="꺼도 시세 읽기·올리기와 남만 틱 표시는 그대로"><input type="checkbox" id="hudOn" role="switch"><i></i><span id="hudOnTxt">켜짐</span></label>
+    </div>
+    <div class="hudPad" id="hudPad" role="slider" tabindex="0" aria-label="HUD 위치 (끌어서 옮기기)" aria-valuetext="위쪽 가운데" title="끌어서 옮기기">
+      <div class="hudChip" id="hudChip">
+        <div class="hr"><b class="hs" data-s="헬레네">헬레네</b><span class="hg"> · </span><span class="hc">리스본</span></div>
+        <div class="hr big"><b class="hs" data-s="헬레네">헬레네</b> <span class="hc">리스본</span><span class="hg"> 매각 아몬드유 319두캇 / 136%↗</span></div>
+      </div>
+      <span class="padTip">끌어서 옮기기</span>
+    </div>
+    <div class="styleGrid" id="styleGrid">
+      <span class="lbl">전체 크기</span><span></span>
+      <input type="range" id="szAll" min="50" max="200" step="5" aria-label="HUD 전체 크기"><output id="szAllV"></output>
+      <span class="lbl">서버</span>
+      <span class="dots"><input type="color" data-srv="헬레네" title="헬레네" aria-label="헬레네 색"><input type="color" data-srv="폴라리스" title="폴라리스" aria-label="폴라리스 색"><input type="color" data-srv="에이레네" title="에이레네" aria-label="에이레네 색"></span>
+      <input type="range" id="szSrv" min="50" max="200" step="5" aria-label="서버 글씨 크기"><output id="szSrvV"></output>
+      <span class="lbl">도시</span>
+      <span class="dots"><input type="color" id="cCity" title="도시 색" aria-label="도시 색"></span>
+      <input type="range" id="szCity" min="50" max="200" step="5" aria-label="도시 글씨 크기"><output id="szCityV"></output>
+      <span class="lbl">일반</span>
+      <span class="dots"><input type="color" id="cGen" title="일반 글씨 색" aria-label="일반 글씨 색"></span>
+      <input type="range" id="szGen" min="50" max="200" step="5" aria-label="일반 글씨 크기"><output id="szGenV"></output>
+    </div>
+    <div class="setAct"><button type="button" class="mini" id="hudReset">기본값으로</button></div>
+
+    <h2 class="sep">캐릭터 이름</h2>
+    <ul class="nameList" id="nameList"></ul>
+    <div class="nameAdd">
+      <input id="nameNew" type="text" maxlength="20" placeholder="게임 화면과 똑같이" autocomplete="off" spellcheck="false" aria-label="더할 캐릭터 이름">
+      <button type="button" class="mini" id="nameAddBtn">더하기</button>
+      <button type="button" id="nameSave" disabled>저장</button>
+    </div>
+    <p class="hint" id="nameMsg"></p>
+
+    <details class="about">
+      <summary>도움말</summary>
+      <p>Navigator가 켜져 있으면 항구에서 교역소 매각 창을 읽어 시세를 웹 지도에 올립니다. HUD는 항구에서만 보입니다.</p>
+      <p>바다에서 측량을 켜면 내 배가 이 PC의 웹 지도에 보입니다. 맨 위 웹 링크로 한 번 열어 두세요.</p>
+    </details>
+  </section>
+</main>

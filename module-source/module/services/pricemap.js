@@ -38,6 +38,12 @@ let goods = new Map();   // 이름 → { o, l }
 let cities = new Map();  // 이름 → { x, y }
 // 우대 문화권만 (2026-12-29 사용자, 웹 prefOnly 와 같음): 켜면 우대 문화권이 있는 교역품(남만 교역품 등)은 그 문화권 도시만 말풍선. 없는 교역품·빈 목록은 그대로
 let prefs = {};          // 교역품 → [문화권] (data/pref.json = 웹 data/culture_rules.json 의 rules)
+// 웹 app.js 의 priceOk·rawSell 과 같은 규칙 (2026-12-29 사용자): own = 직접 본 가격만 넣는 칸. 가격을 모르는 인근 시세가 더 새로워도 가격을 보여 준다
+const priceOk = (p) => p.price != null && (p.ppct != null ? p.ppct === p.pct : !p.near);
+const bestSell = (r, now, exp) => {
+  const live = (p) => p && now - (p.at || 0) <= exp;
+  return live(r.own) && (!live(r.sell) || (r.sell.near ? !priceOk(r.sell) : r.own.at > r.sell.at)) ? r.own : r.sell;
+};
 const prefOk = (good, sph) => !prefs[good]?.length || prefs[good].includes(sph);
 let shopCats = new Map(); // 도시 → Set(교역소가 파는 분류) — 내성항 (0.8.1)
 let icons = null;        // Uint8Array
@@ -554,14 +560,14 @@ const refresh = async () => {
       if (!pick.sph.includes(pos.s) || !natOk(city, cd)) continue;   // 1.4.7: 고른 문화권·국가 밖 도시는 말풍선 없음 (웹과 같음)
       const cells = [];
       for (const [gk, gv] of Object.entries(cd.prices)) {
-        const good = unkey(gk), p = gv && gv.sell;
+        const good = unkey(gk), p = gv && bestSell(gv, now, pick.exp * 60);
         if (!wantSet.has(good) || !p || typeof p.pct !== 'number' || p.pct < min) continue;   // 0.12.0: 패널의 'n% 이상' (기본 100, 웹과 같음)
         if (pick.pref && !prefOk(good, pos.s)) continue;
         const age = now - (p.at || 0);
         if (age > pick.exp * 60 || age < -300) continue;
         const cat = goods.get(good)?.c;
         const ns = pick.ns && !!cat && !!shopCats.get(city)?.has(cat);
-        cells.push({ good, pct: p.pct, tr: p.tr, col: p.col, color: SERIES[pick.goods.indexOf(good)] || '#93a6c2', price: (p.price != null && (p.ppct != null ? p.ppct === p.pct : !p.near)) ? p.price : undefined, by: p.by, age: Math.max(0, age), old: age > OLD_S, ns });
+        cells.push({ good, pct: p.pct, tr: p.tr, col: p.col, color: SERIES[pick.goods.indexOf(good)] || '#93a6c2', price: priceOk(p) ? p.price : undefined, by: p.by, age: Math.max(0, age), old: age > OLD_S, ns });
         count[good] = (count[good] || 0) + 1;
       }
       if (!cells.length) continue;

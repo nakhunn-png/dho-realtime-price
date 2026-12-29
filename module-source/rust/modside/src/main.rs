@@ -314,7 +314,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.4.7";
+pub const MODULE_VERSION: &str = "1.5.0";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;

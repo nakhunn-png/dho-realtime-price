@@ -143,6 +143,7 @@ impl Uploader {
             let mut sell = rec.clone();
             sell.insert("at".into(), json!(t));
             sell.insert("by".into(), json!(by));
+            up.extend(Cloud::own_field(&r.name, &sell));
             up.insert(
                 format!("prices/{}/sell", fkey(&r.name)),
                 Value::Object(sell),

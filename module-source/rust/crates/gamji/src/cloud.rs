@@ -430,6 +430,12 @@ impl Cloud {
         self.put(item);
     }
 
+    /// 그 도시에서 직접 본 가격만 넣는 칸 prices/{품목}/own (2026-12-29 사용자). 인근 시세는 이 칸을 쓰지 않으므로,
+    /// 옛 버전이 올린 인근 시세도 여기 적힌 가격은 덮지 못한다. rec: sell 에 쓰는 것과 같은 값. 가격이 없거나 인근 시세면 None
+    pub fn own_field(good: &str, rec: &Map<String, Value>) -> Option<(String, Value)> {
+        (rec.get("price").is_some_and(|p| p.is_i64()) && !rec.contains_key("near")).then(|| (format!("prices/{}/own", fkey(good)), Value::Object(rec.clone())))
+    }
+
     /// 인근 도시 시세 한 줄을 올릴 칸들 (도시 기준 상대 경로 prices/{품목}/sell/{칸}).
     /// sell 을 통째로 바꾸지 않고 pct·at·by·near·tr·col 만 바꾼다 → 그 도시에서 직접 본 price·ppct 는 남는다.
     /// 웹·모듈은 ppct == pct 일 때만 가격을 보여 준다 (2026-12-12 사용자: %가 같으면 가격을 놔두자).
@@ -654,6 +660,21 @@ fn set_in(cur: &mut Value, segs: &[&str], v: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_never_touches_own() {
+        let rec = json!({"pct": 120, "price": 45700, "ppct": 120, "at": 1, "by": "a"}).as_object().unwrap().clone();
+        let (k, v) = Cloud::own_field("X", &rec).unwrap();
+        assert_eq!(k, "prices/X/own");
+        let mut p = Map::new();
+        merge_pending(&mut p, [("prices/X/sell".to_string(), Value::Object(rec.clone())), (k, v.clone())].into_iter().collect());
+        merge_pending(&mut p, Cloud::sell_near_fields("X", 95, None, 2, "b", None));
+        assert_eq!(p["prices/X/own"], v); // 가격 칸은 그대로
+        assert_eq!(p["prices/X/sell"]["pct"], json!(95));
+        // 가격이 없거나 인근 시세면 가격 칸에 쓰지 않는다
+        assert!(Cloud::own_field("X", json!({"pct": 95, "at": 2, "by": "b"}).as_object().unwrap()).is_none());
+        assert!(Cloud::own_field("X", json!({"pct": 95, "price": 1, "near": true, "at": 2, "by": "b"}).as_object().unwrap()).is_none());
+    }
 
     #[test]
     fn merge_overlapping_paths() {

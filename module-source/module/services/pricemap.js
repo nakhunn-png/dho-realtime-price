@@ -36,10 +36,13 @@ const ago = (s) => (s < 60 ? '방금' : s < 3600 ? `${Math.floor(s / 60)}분 전
 
 let goods = new Map();   // 이름 → { o, l }
 let cities = new Map();  // 이름 → { x, y }
+// 우대 문화권만 (2026-12-29 사용자, 웹 prefOnly 와 같음): 켜면 우대 문화권이 있는 교역품(남만 교역품 등)은 그 문화권 도시만 말풍선. 없는 교역품·빈 목록은 그대로
+let prefs = {};          // 교역품 → [문화권] (data/pref.json = 웹 data/culture_rules.json 의 rules)
+const prefOk = (good, sph) => !prefs[good]?.length || prefs[good].includes(sph);
 let shopCats = new Map(); // 도시 → Set(교역소가 파는 분류) — 내성항 (0.8.1)
 let icons = null;        // Uint8Array
 let liveServer = null;   // sidecar 가 알려 준 접속 서버
-let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: EXP_DEF, sph: SPH_DEF, nat: NATIONS, natAlly: true, natNpc: true };
+let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: EXP_DEF, sph: SPH_DEF, nat: NATIONS, natAlly: true, natNpc: true, pref: true };
 let revision = 0;
 let shown = false;
 let busy = false;
@@ -55,10 +58,12 @@ const setStatus = async (status) => {
 };
 
 const loadData = async () => {
-  const [g, c, b, sc] = await Promise.all([
+  const [g, c, b, sc, pr] = await Promise.all([
     resources.readJson('data/goods.json'), resources.readJson('data/cities.json'), resources.readBytes('data/icons.bin'),
     resources.readJson('data/shopcats.json').catch(() => ({})),
+    resources.readJson('data/pref.json').catch(() => ({})),
   ]);
+  prefs = pr || {};
   shopCats = new Map(Object.entries(sc || {}).map(([k, v]) => [k, new Set(v)]));
   goods = new Map(g.map((r) => [r.n, r]));
   cities = new Map(c.map((r) => [r.n, r]));
@@ -551,6 +556,7 @@ const refresh = async () => {
       for (const [gk, gv] of Object.entries(cd.prices)) {
         const good = unkey(gk), p = gv && gv.sell;
         if (!wantSet.has(good) || !p || typeof p.pct !== 'number' || p.pct < min) continue;   // 0.12.0: 패널의 'n% 이상' (기본 100, 웹과 같음)
+        if (pick.pref && !prefOk(good, pos.s)) continue;
         const age = now - (p.at || 0);
         if (age > pick.exp * 60 || age < -300) continue;
         const cat = goods.get(good)?.c;
@@ -611,6 +617,7 @@ const applyPick = (v) => {
     nat: Array.isArray(v?.nat) ? NATIONS.filter((x) => v.nat.includes(x)) : NATIONS,
     natAlly: v?.natAlly !== false,
     natNpc: v?.natNpc !== false,
+    pref: v?.pref !== false,
   };
   if (JSON.stringify(next) === JSON.stringify(pick)) return;
   pick = next;

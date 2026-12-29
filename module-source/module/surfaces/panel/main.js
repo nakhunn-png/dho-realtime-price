@@ -264,7 +264,7 @@ const SPH_DEF = [...EUROPE, '북아프리카'], SPH_ALL = [...SPH_DEF, '서아�
 const sphOf = (p) => (!Array.isArray(p?.sph) ? SPH_DEF : !p.sphNA && EUROPE.every((x) => p.sph.includes(x)) ? SPH_ALL.filter((x) => x === '북아프리카' || p.sph.includes(x)) : SPH_ALL.filter((x) => p.sph.includes(x)));
 const NATIONS = ['잉글랜드', '포르투갈', '에스파냐', '네덜란드', '프랑스', '베네치아', '오스만'];
 const expOf = (v) => (Number.isFinite(+v) && +v > 0 ? Math.max(1, Math.min(1440, Math.round(+v))) : 180);
-let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: 180, nbExp: 180, sph: SPH_DEF, sphNA: true, nat: NATIONS, natAlly: true, natNpc: true };
+let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: 180, nbExp: 180, sph: SPH_DEF, sphNA: true, nat: NATIONS, natAlly: true, natNpc: true, pref: true };
 const expTxt = (m) => (m % 60 ? `${m}분` : `${m / 60}시간`);
 let favs = [...DEFAULT_FAVS];
 let hits = [];
@@ -581,7 +581,7 @@ $('show').addEventListener('change', (e) => { pick = { ...pick, show: e.target.c
 const chipsHtml = (id, all, on) => `<button type="button" class="fchip all${on.length === all.length ? ' on' : ''}" data-all="${id}">모두</button>` + all.map((x) => `<button type="button" class="fchip${on.includes(x) ? ' on' : ''}" data-${id}="${x}" aria-pressed="${on.includes(x)}">${x}</button>`).join('');
 const drawFilters = () => {
   $('sphChips').innerHTML = chipsHtml('sph', SPH_ALL, pick.sph); $('natChips').innerHTML = chipsHtml('nat', NATIONS, pick.nat);
-  $('natAlly').checked = pick.natAlly; $('natNpc').checked = pick.natNpc;
+  $('natAlly').checked = pick.natAlly; $('natNpc').checked = pick.natNpc; $('prefOnly').checked = pick.pref;
   if (document.activeElement !== $('expSell')) $('expSell').value = String(pick.exp);
   if (document.activeElement !== $('expNb')) $('expNb').value = String(pick.nbExp);
   globalThis.__rtNbExpM = pick.nbExp;   // 남만 탭(nanban.js)이 읽음
@@ -595,6 +595,7 @@ document.querySelector('.set').addEventListener('click', (e) => {
 });
 $('natAlly').addEventListener('change', (e) => { pick = { ...pick, natAlly: e.target.checked }; void save(); });
 $('natNpc').addEventListener('change', (e) => { pick = { ...pick, natNpc: e.target.checked }; void save(); });
+$('prefOnly').addEventListener('change', (e) => { pick = { ...pick, pref: e.target.checked }; void save(); });   // 웹 '우대 문화권만'
 for (const [id, k] of [['expSell', 'exp'], ['expNb', 'nbExp']]) {
   let t = 0;
   $(id).addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => { const m = expOf(e.target.value); if (m !== pick[k]) { pick = { ...pick, [k]: m }; globalThis.__rtNbExpM = pick.nbExp; void save(); } }, 400); });
@@ -633,7 +634,7 @@ try {
   if (p && typeof p === 'object') {
     const list = Array.isArray(p.goods) ? p.goods : p.good ? [p.good] : [];   // 0.7.x 는 { good } 하나
     pick = { goods: [...new Set(list.map(String))].slice(0, MAX_GOODS), server: String(p.server || 'auto'), ns: p.ns !== false, ally: p.ally !== false, show: p.show !== false, min: p.min == null ? 100 : minOf(p.min),
-      exp: expOf(p.exp), nbExp: expOf(p.nbExp), sph: sphOf(p), sphNA: true, nat: Array.isArray(p.nat) ? NATIONS.filter((x) => p.nat.includes(x)) : NATIONS, natAlly: p.natAlly !== false, natNpc: p.natNpc !== false };
+      exp: expOf(p.exp), nbExp: expOf(p.nbExp), sph: sphOf(p), sphNA: true, nat: Array.isArray(p.nat) ? NATIONS.filter((x) => p.nat.includes(x)) : NATIONS, natAlly: p.natAlly !== false, natNpc: p.natNpc !== false, pref: p.pref !== false };
   }
   const f = snap.values['map.favs'];
   if (Array.isArray(f)) favs = f.map(String);

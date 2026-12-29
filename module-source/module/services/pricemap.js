@@ -18,7 +18,11 @@ const dbNext = () => { dbAt = (dbAt + 1) % DB_EPS.length; dbMoved = Date.now(); 
 const LAYER = 'price-map';
 // 1.4.7 (2026-12-21 사용자 "웹 설정을 모듈 설정으로"): 사라지는 시간·말풍선 문화권·국가를 웹과 같게 (패널 설정 → map.pick)
 const EXP_DEF = 180;        // 분. 이 시간 넘은 시세는 없는 것으로 본다 (웹 기본과 같음, 패널에서 1~1440분)
-const EUROPE = ['브리튼 섬', '북유럽', '독일', '네덜란드', '프랑스 북부', '이베리아', '이탈리아/남프랑스', '터키', '발칸', '서아시아'];   // 웹 SPHERE_ALL: 말풍선은 고른 유럽 문화권 도시에만
+const EUROPE = ['브리튼 섬', '북유럽', '독일', '네덜란드', '프랑스 북부', '이베리아', '이탈리아/남프랑스', '터키', '발칸', '서아시아'];   // 말풍선은 고른 문화권 도시에만
+// 북아프리카(처음에 켜짐)·서아프리카(처음에 꺼짐)도 웹처럼 고를 수 있다 (2026-12-29 사용자)
+const SPH_DEF = [...EUROPE, '북아프리카'], SPH_ALL = [...SPH_DEF, '서아프리카'];
+// 저장된 문화권 읽기. 북아프리카가 생기기 전(sphNA 없음)에 유럽을 모두 켜 둔 사람은 북아프리카도 켠다. 일부만 고른 사람은 그대로
+const sphOf = (p) => (!Array.isArray(p?.sph) ? SPH_DEF : !p.sphNA && EUROPE.every((x) => p.sph.includes(x)) ? SPH_ALL.filter((x) => x === '북아프리카' || p.sph.includes(x)) : SPH_ALL.filter((x) => p.sph.includes(x)));
 const NATIONS = ['잉글랜드', '포르투갈', '에스파냐', '네덜란드', '프랑스', '베네치아', '오스만'];
 const NPC_PORTS = ['제노바', '스톡홀름', '상트 페테르부르크', '사그레스', '프랑크 프루트'];
 const OLD_S = 3600;          // 웹 지도와 같음: 60분 넘으면 흐리게
@@ -35,7 +39,7 @@ let cities = new Map();  // 이름 → { x, y }
 let shopCats = new Map(); // 도시 → Set(교역소가 파는 분류) — 내성항 (0.8.1)
 let icons = null;        // Uint8Array
 let liveServer = null;   // sidecar 가 알려 준 접속 서버
-let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: EXP_DEF, sph: EUROPE, nat: NATIONS, natAlly: true, natNpc: true };
+let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: EXP_DEF, sph: SPH_DEF, nat: NATIONS, natAlly: true, natNpc: true };
 let revision = 0;
 let shown = false;
 let busy = false;
@@ -603,7 +607,7 @@ const applyPick = (v) => {
     min: Number.isFinite(+v?.min) && v?.min !== null && v?.min !== '' ? Math.max(50, Math.min(300, Math.round(+v.min))) : 100,
     show: v?.show !== false,
     exp: Number.isFinite(+v?.exp) && +v.exp > 0 ? Math.max(1, Math.min(1440, Math.round(+v.exp))) : EXP_DEF,
-    sph: Array.isArray(v?.sph) ? EUROPE.filter((x) => v.sph.includes(x)) : EUROPE,
+    sph: sphOf(v),
     nat: Array.isArray(v?.nat) ? NATIONS.filter((x) => v.nat.includes(x)) : NATIONS,
     natAlly: v?.natAlly !== false,
     natNpc: v?.natNpc !== false,

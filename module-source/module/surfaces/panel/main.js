@@ -258,9 +258,13 @@ let icons = null;     // Uint8Array
 const urls = new Map();
 // 1.4.7: 웹 설정과 같은 문화권·국가·사라지는 시간 (지도 서비스 pricemap.js 가 map.pick 에서 읽음)
 const EUROPE = ['브리튼 섬', '북유럽', '독일', '네덜란드', '프랑스 북부', '이베리아', '이탈리아/남프랑스', '터키', '발칸', '서아시아'];
+// 북아프리카(처음에 켜짐)·서아프리카(처음에 꺼짐)도 웹처럼 고를 수 있다 (2026-12-29 사용자)
+const SPH_DEF = [...EUROPE, '북아프리카'], SPH_ALL = [...SPH_DEF, '서아프리카'];
+// 저장된 문화권 읽기. 북아프리카가 생기기 전(sphNA 없음)에 유럽을 모두 켜 둔 사람은 북아프리카도 켠다. 일부만 고른 사람은 그대로
+const sphOf = (p) => (!Array.isArray(p?.sph) ? SPH_DEF : !p.sphNA && EUROPE.every((x) => p.sph.includes(x)) ? SPH_ALL.filter((x) => x === '북아프리카' || p.sph.includes(x)) : SPH_ALL.filter((x) => p.sph.includes(x)));
 const NATIONS = ['잉글랜드', '포르투갈', '에스파냐', '네덜란드', '프랑스', '베네치아', '오스만'];
 const expOf = (v) => (Number.isFinite(+v) && +v > 0 ? Math.max(1, Math.min(1440, Math.round(+v))) : 180);
-let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: 180, nbExp: 180, sph: EUROPE, nat: NATIONS, natAlly: true, natNpc: true };
+let pick = { goods: [], server: 'auto', ns: true, ally: true, min: 100, show: true, exp: 180, nbExp: 180, sph: SPH_DEF, sphNA: true, nat: NATIONS, natAlly: true, natNpc: true };
 const expTxt = (m) => (m % 60 ? `${m}분` : `${m / 60}시간`);
 let favs = [...DEFAULT_FAVS];
 let hits = [];
@@ -576,7 +580,7 @@ $('show').addEventListener('change', (e) => { pick = { ...pick, show: e.target.c
 // 1.4.7: 웹 설정과 같은 문화권·국가·사라지는 시간 (지도 서비스 pricemap.js 가 map.pick 에서 읽음)
 const chipsHtml = (id, all, on) => `<button type="button" class="fchip all${on.length === all.length ? ' on' : ''}" data-all="${id}">모두</button>` + all.map((x) => `<button type="button" class="fchip${on.includes(x) ? ' on' : ''}" data-${id}="${x}" aria-pressed="${on.includes(x)}">${x}</button>`).join('');
 const drawFilters = () => {
-  $('sphChips').innerHTML = chipsHtml('sph', EUROPE, pick.sph); $('natChips').innerHTML = chipsHtml('nat', NATIONS, pick.nat);
+  $('sphChips').innerHTML = chipsHtml('sph', SPH_ALL, pick.sph); $('natChips').innerHTML = chipsHtml('nat', NATIONS, pick.nat);
   $('natAlly').checked = pick.natAlly; $('natNpc').checked = pick.natNpc;
   if (document.activeElement !== $('expSell')) $('expSell').value = String(pick.exp);
   if (document.activeElement !== $('expNb')) $('expNb').value = String(pick.nbExp);
@@ -585,7 +589,7 @@ const drawFilters = () => {
 document.querySelector('.set').addEventListener('click', (e) => {
   const b = e.target.closest(".fchip"); if (!b) return;
   const k = b.dataset.all || (b.dataset.sph !== undefined ? 'sph' : b.dataset.nat !== undefined ? 'nat' : ''); if (!k) return;
-  const all = k === 'sph' ? EUROPE : NATIONS, v = b.dataset[k];
+  const all = k === 'sph' ? SPH_ALL : NATIONS, v = b.dataset[k];
   const next = b.dataset.all ? (pick[k].length === all.length ? [] : [...all]) : pick[k].includes(v) ? pick[k].filter((x) => x !== v) : all.filter((x) => x === v || pick[k].includes(x));
   pick = { ...pick, [k]: next }; drawFilters(); void save();
 });
@@ -629,7 +633,7 @@ try {
   if (p && typeof p === 'object') {
     const list = Array.isArray(p.goods) ? p.goods : p.good ? [p.good] : [];   // 0.7.x 는 { good } 하나
     pick = { goods: [...new Set(list.map(String))].slice(0, MAX_GOODS), server: String(p.server || 'auto'), ns: p.ns !== false, ally: p.ally !== false, show: p.show !== false, min: p.min == null ? 100 : minOf(p.min),
-      exp: expOf(p.exp), nbExp: expOf(p.nbExp), sph: Array.isArray(p.sph) ? EUROPE.filter((x) => p.sph.includes(x)) : EUROPE, nat: Array.isArray(p.nat) ? NATIONS.filter((x) => p.nat.includes(x)) : NATIONS, natAlly: p.natAlly !== false, natNpc: p.natNpc !== false };
+      exp: expOf(p.exp), nbExp: expOf(p.nbExp), sph: sphOf(p), sphNA: true, nat: Array.isArray(p.nat) ? NATIONS.filter((x) => p.nat.includes(x)) : NATIONS, natAlly: p.natAlly !== false, natNpc: p.natNpc !== false };
   }
   const f = snap.values['map.favs'];
   if (Array.isArray(f)) favs = f.map(String);

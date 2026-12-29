@@ -10,7 +10,7 @@ DHO Navigator 모듈 "타이거냥이 시세공유 및 남만 모듈"(com.tigern
 - 게임 메모리 읽기나 키보드·마우스 입력 자동화는 하지 않습니다.
 
 ## 폴더
-- `module` — 모듈에 들어가는 manifest, service, 패널 (1.4.7)
+- `module` — 모듈에 들어가는 manifest, service, 패널 (1.4.8. exe는 1.4.7과 같음)
 - `rust/modside` — sidecar 본체 (Navigator와 ndjson-v1로 통신)
 - `rust/crates/recog` — 화면 글자·숫자 인식
 - `rust/crates/capture` — 게임 창 캡처

@@ -21,8 +21,15 @@ const noteNames = (d) => {
   void storage.batch({ operations: [{ kind: 'set', key: 'ui.names', value }] }).catch(() => {});
 };
 
+// 1.5.1 (2026-12-30 사용자): 네비를 누가 읽는지 sidecar 가 알려 준다 → storage ui.navi (패널 설정의 네비 줄)
+const noteNav = (d) => {
+  if (!d || d.kind !== 'nav') return;
+  const value = { on: d.on === true, busy: d.busy === true, reads: d.reads === true, other: typeof d.other === 'string' ? d.other : null };
+  void storage.batch({ operations: [{ kind: 'set', key: 'ui.navi', value }] }).catch(() => {});
+};
+
 const onEvent = (event) => {
-  if (event.kind === 'message') { noteSidecar(event.data); noteNames(event.data); }
+  if (event.kind === 'message') { noteSidecar(event.data); noteNames(event.data); noteNav(event.data); }
   if (event.kind === 'state' && (event.state === 'backoff' || event.state === 'stopped')) {
     const why = event.reason ? ` · ${event.reason.code}` : '';
     alarm(`시세 읽기 프로그램 ${event.state === 'backoff' ? '다시 시작 중' : '멈춤'}${why}`);
@@ -114,10 +121,13 @@ const pushUpdate = (u) => {
 let siteSeen = null, stopSite = () => {};
 // 1.0.14: 패널 '캐릭터 이름 재지정' 저장 (storage ui.namesSet = {names, at}) → sidecar 가 캐릭터이름.txt 를 바꾸고 다시 확인. 켤 때 있던 값은 건너뜀
 let namesSeen = null;
+// 1.5.1: 패널 네비 「새로고침」 (storage ui.navAgain = 누른 시각). 켤 때 있던 값은 건너뜀
+let navSeen = null;
 try {
   const snap0 = (await storage.getSnapshot()).values;
   siteSeen = snap0['ui.openSite'] ?? null;
   namesSeen = snap0['ui.namesSet'] ?? null;
+  navSeen = snap0['ui.navAgain'] ?? null;
   pushUpdate(snap0['ui.update']);
   stopSite = await storage.subscribe((s) => {
     const ns = s.values['ui.namesSet'] ?? null;
@@ -125,6 +135,8 @@ try {
       namesSeen = ns;
       if (Array.isArray(ns.names)) void handle?.send({ kind: 'names-set', names: ns.names }).catch(() => {});
     }
+    const na = s.values['ui.navAgain'] ?? null;
+    if (na !== null && na !== navSeen) { navSeen = na; void handle?.send({ kind: 'nav' }).catch(() => {}); }
     pushPower(s.values['ui.off']);
     hudOffPanel = s.values['ui.hudOff'] === true;
     pushHud();

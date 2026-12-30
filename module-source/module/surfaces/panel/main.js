@@ -103,6 +103,22 @@ void (async () => {
   draw();
   try { await storage.subscribe((s) => { if (Date.now() - last > 1000) { st = hudStyleFix(s.values['ui.hudStyle']); draw(); } }); } catch { /* */ }
 })();
+// 1.5.1 (2026-12-30 사용자): 네비 줄. storage ui.navi = {on, busy, reads, other} 를 보여 주고, 「새로고침」 → ui.navAgain 에 누른 시각
+void (async () => {
+  const b = $('navAgain'), p = $('navMsg');
+  if (!b || !p) return;
+  const ga = (n) => { const c = n.charCodeAt(n.length - 1) - 0xac00; return n + (c >= 0 && c < 11172 && c % 28 ? '이' : '가'); };
+  const show = (v) => {
+    b.disabled = !v || !v.on || v.busy;
+    p.textContent = !v ? '' : !v.on ? '모듈이 쉬는 동안에는 네비도 쉬어요.' : v.busy ? '다른 네비를 확인하고 있어요.'
+      : v.other ? `${ga(v.other)} 배 위치를 읽고 있어 여기서는 쉬어요. 그 네비를 끄면 새로고침을 눌러 주세요.`
+        : v.reads ? '이 모듈 네비가 작동합니다.' : '네비를 열지 못했어요. 새로고침을 눌러 주세요.';
+  };
+  b.addEventListener('click', () => { void storage.batch({ operations: [{ kind: 'set', key: 'ui.navAgain', value: Date.now() }] }).catch(() => {}); });
+  try { show(await storage.get('ui.navi')); } catch { /* */ }
+  try { await storage.subscribe((s) => show(s.values['ui.navi'])); } catch { /* */ }
+})();
+
 // 1.0.14 (2026-11-28 사용자 "캐릭터 이름 재지정 메뉴, 누르면 저장된 캐릭터 이름들이 보이게"): storage ui.names = {names, current}
 // (sidecar 가 캐릭터이름.txt 를 읽어 알려 줌) 를 목록으로 보여 주고, 지우기·더하기 뒤 '저장' → storage ui.namesSet = {names, at}
 // → service 가 sidecar 에 {kind:'names-set'} → 파일을 바꾸고 화면 이름과 다시 맞춰 본다

@@ -207,7 +207,9 @@ const NB_MS: u64 = 15;
 const NAV_MS: u64 = 250;
 const NAV_HD_STEP: f64 = 0.5;
 const NAV_HD_JUMP: f64 = 20.0;
-const NAV_LOST_SEC: f64 = 5.0;static NAV_PORT: OnceLock<Option<u16>> = OnceLock::new();
+const NAV_LOST_SEC: f64 = 5.0;
+/// 1.5.1 (2026-12-30 사용자): 배 위치는 스캐너·모험 모듈·시세 모듈 가운데 먼저 켠 쪽만 읽는다. 켤 때와 패널 「새로고침」을 누를 때만 확인한다
+static TURN: OnceLock<Arc<nav::Turn>> = OnceLock::new();
 
 /// 맡겨 둔 복사가 그 창(h)의 것이고 아직 살아 있으면 꺼내 준다. 아니면 그대로 둔다
 fn take_spare(spare: &mut Option<capture::WindowCapture>, h: isize) -> Option<capture::WindowCapture> {
@@ -314,7 +316,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.0";
+pub const MODULE_VERSION: &str = "1.5.1";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -329,7 +331,7 @@ fn open_site(install: bool) {
         *l = Some(std::time::Instant::now());
     }
     // 1.0.5: 웹 지도가 이 PC 의 네비 포트를 기억하게 ?nav=포트 (웹 app.js NAV_PORT)
-    let url = match (install, NAV_PORT.get().copied().flatten()) {
+    let url = match (install, TURN.get().map(|t| t.port())) {
         (true, _) => INSTALL_URL.to_string(),
         (false, Some(p)) => format!("{SITE_URL}?nav={p}"),
         (false, None) => SITE_URL.to_string(),
@@ -974,15 +976,12 @@ fn worker(
     let mut t_part = 0.0f64; // 1.4.7: 구석만 복사하기 시작한 때 (바다). 5초마다 전체를 한 장 받는다
     let mut paused: Option<bool> = None;
     let mut t_exe = 0.0;
-    // 1.0.5: 웹 지도 네비. 서버는 처음 한 번 (감지기 exe 가 먼저 38765 를 쓰고 있으면 다음 번호)
+    // 1.0.5: 웹 지도 네비. 1.5.1: 읽을 차례일 때만 자리를 연다 (nav::Turn). 자리가 없으면 웹 지도가 붙지 못해 여기서는 읽지 않는다
     let nav_hub = Arc::new(nav::NavHub::default());
     nav_hub.set_app("모듈", MODULE_VERSION); // 1.4.6: 웹이 구버전 안내를 띄울지 정한다
-    let port = nav::start_server(nav_hub.clone());
-    log(&match port {
-        Some(p) => format!("[네비] 웹 지도용 127.0.0.1:{p} 열림"),
-        None => "[네비] 포트를 열지 못함 · 웹 지도 네비 꺼짐".into(),
-    });
-    let _ = NAV_PORT.set(port);
+    let turn = nav::Turn::new(nav_hub.clone(), "시세 모듈", log);
+    let _ = TURN.set(turn.clone());
+    let mut nav_said = Value::Null;
     let mut navs: HashMap<isize, NavSt> = HashMap::new();
     // 1.0.13: 측량 클라이언트가 지금 읽는 창과 다르면 그 창을 따로 복사해 좌표만 읽는다 (창 번호, 복사, 마지막 장 시각)
     let mut nav_cap: Option<(isize, capture::WindowCapture, f64)> = None;
@@ -1017,6 +1016,13 @@ fn worker(
         }
         // 1.4.3: 모듈을 꺼 둔 것도 쉬는 것과 같이 (게임 창을 주지 않음)
         let idle = paused == Some(true) || POWER_OFF.load(Ordering::Relaxed);
+        // 1.5.1: 모듈을 끄거나 감지기 때문에 쉬면 네비 자리도 비운다
+        turn.set(!idle);
+        let say = json!({ "kind": "nav", "on": !idle, "busy": turn.busy(), "reads": turn.reads(), "other": turn.other() });
+        if say != nav_said {
+            emit(None, say.clone());
+            nav_said = say;
+        }
         let mut want = if idle {
             None
         } else {
@@ -2019,6 +2025,11 @@ fn main() {
                     ));
                     NAMES_RECHECK.store(true, Ordering::SeqCst);
                     emit_names(&data);
+                } else if line["data"]["kind"] == "nav" {
+                    // 1.5.1: 패널 네비 「새로고침」
+                    if let Some(t) = TURN.get() {
+                        t.refresh();
+                    }
                 } else if line["data"]["kind"] == "names-get" {
                     emit_names(&data);
                 }

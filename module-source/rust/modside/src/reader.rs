@@ -429,12 +429,15 @@ impl Reader {
         let good = self.nb_track.settle(&scr, t);
         // 1.5.2 왼쪽 안내 (2026-12-31 사용자): 고른 도시에서 읽은 분류와 미인식. 도시를 모르면(목록을 펼친 중 등) 띄우지 않는다
         self.nb_got.open(t);
+        if let (Some(c), Some(k)) = (&scr.city, &scr.kind) {
+            self.nb_got.look(c, k);
+        }
         if let (true, Some(c), Some(k), true) = (good, &scr.city, &scr.kind, scr.pts.is_some()) {
             self.nb_got.mark(c, k);
         }
         let row0 = if self.nb_xian { X_KIND_ROW0 } else { KIND_ROW0 };
         let first = self.nb.first_kind(rgb, corner.0, corner.1, row0, scr.kind.as_deref());
-        self.guide = scr.city.clone().map(|city| Guide { corner, seen: self.nb_got.get(&city), city, first, row0 });
+        self.guide = scr.city.clone().map(|city| Guide { corner, seen: self.nb_got.get(&city), first: first.filter(|_| self.nb_got.rounded(&city)), city, row0 });
         if !good {
             // 도시·분류를 바꾸는 중 (오른쪽이 아직 앞 것일 수 있음): 앞 도시의 틱 HUD도 지운다
             self.tick = None;
@@ -741,17 +744,22 @@ mod tests {
             rd.guide.clone().map(|g| (g.city, g.first, (0..20).filter(|i| g.seen[*i]).collect::<Vec<_>>()))
         };
         let (edo1, edo2, sakai, menu) = (load("01.png"), load("08.png"), load("11.png"), load("12.png"));
-        assert_eq!(show(&mut rd, &edo1, 0.1), Some(("에도".into(), Some(0), vec![]))); // 아직 자리 잡기 전 = 미인식
-        assert_eq!(show(&mut rd, &edo1, 1.0), Some(("에도".into(), Some(0), vec![0])));
-        assert_eq!(show(&mut rd, &edo2, 1.0), Some(("에도".into(), Some(0), vec![0, 1])));
-        assert_eq!(show(&mut rd, &sakai, 3.0), Some(("사카이".into(), Some(1), vec![5])));
+        assert_eq!(show(&mut rd, &edo1, 0.1), Some(("에도".into(), None, vec![]))); // 아직 자리 잡기 전 = 미인식
+        assert_eq!(show(&mut rd, &edo1, 1.0), Some(("에도".into(), None, vec![0])));
+        assert_eq!(show(&mut rd, &edo2, 1.0), Some(("에도".into(), None, vec![0, 1])));
+        assert_eq!(show(&mut rd, &sakai, 3.0), Some(("사카이".into(), None, vec![5])));
         assert_eq!(show(&mut rd, &menu, 1.0), None); // 문화권 목록을 펼친 중
-        assert_eq!(show(&mut rd, &edo1, 3.0), Some(("에도".into(), Some(0), vec![0, 1])));
+        assert_eq!(show(&mut rd, &edo1, 3.0), Some(("에도".into(), None, vec![0, 1])));
+        // 노란 네모(맨 윗줄을 알 때만 그림)는 한 바퀴 돌린 뒤에만 (2027-01-01 사용자)
+        for k in recog::nanban::KINDS {
+            rd.nb_got.look("에도", k);
+        }
+        assert_eq!(show(&mut rd, &edo1, 1.0), Some(("에도".into(), Some(0), vec![0, 1])));
         let empty = Rgb::new(edo1.w, edo1.h, vec![90; edo1.w * edo1.h * 3]);
         assert_eq!(show(&mut rd, &empty, 0.1), None); // 한 장만 안 읽힘
         assert_eq!(show(&mut rd, &edo2, 3.0), Some(("에도".into(), Some(0), vec![0, 1])));
         assert_eq!(show(&mut rd, &empty, 1.0), None); // 창을 닫음
-        assert_eq!(show(&mut rd, &edo2, 3.0), Some(("에도".into(), Some(0), vec![1]))); // 다시 열면 처음부터 (2026-12-31 사용자)
+        assert_eq!(show(&mut rd, &edo2, 3.0), Some(("에도".into(), None, vec![1]))); // 다시 열면 처음부터 (2026-12-31 사용자)
         rd.forget_nanban();
         assert_eq!(show(&mut rd, &edo2, 1.0).unwrap().2, vec![1]); // 식료품은 잊고, 지금 보이는 조미료만 다시
     }

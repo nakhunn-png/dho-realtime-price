@@ -1,6 +1,6 @@
 //! 무역 상인 창 안내 HUD (2026-12-31 사용자, 감지기 3.56 · 시세 모듈 1.5.2):
 //! 창 왼쪽에 교역품 분류 20개를 게임 차례대로 두고 고른 도시에서 읽은 것과 「미인식」을 보여 준다.
-//! 게임의 분류 목록에서는 아직 못 읽은 줄에 노란 네모를 두른다.
+//! 한 바퀴 돌린 뒤에는(recog NbSeen::rounded) 게임의 분류 목록에서 아직 못 읽은 줄에 노란 네모를 두른다 (2027-01-01 사용자).
 //!
 //! 감지기와 시세 모듈이 이 파일을 함께 쓴다 (모듈은 `#[path]`). 화면은 게임 창만 복사하므로(WGC) 이 HUD 는 읽는 그림에 찍히지 않는다.
 //! 클릭은 통과하고, 게임 창이 맨 앞이고 1초 안에 읽었을 때만 보인다.
@@ -10,7 +10,6 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -34,7 +33,7 @@ pub struct Guide {
     pub city: String,
     /// KINDS 차례. true = 읽음
     pub seen: [bool; 20],
-    /// 게임 분류 목록의 맨 윗줄에 보이는 분류 (모르면 네모를 긋지 않는다)
+    /// 게임 분류 목록의 맨 윗줄에 보이는 분류 (모르거나 한 바퀴를 돌기 전이면 None: 네모를 긋지 않는다)
     pub first: Option<usize>,
     /// 분류 목록 첫 줄의 y (모서리 기준. 서안 창은 자리가 다르다)
     pub row0: i64,
@@ -78,21 +77,20 @@ pub fn missing_rows(g: &Guide) -> Vec<i64> {
     (0..ROWS).filter(|k| g.seen.get(f + *k as usize).is_some_and(|s| !s)).collect()
 }
 
-/// 왼쪽 목록 그림 (배율 s: 1.0 = 96dpi)
-pub fn image(g: &Guide, s: f64) -> Rgb {
-    let px = |v: f64| (v * s).round() as i32;
-    let edge = (2.0 * s).ceil() as i32;
+/// 왼쪽 목록 그림. 윈도우 배율을 따라 키우지 않는다: 게임 창보다 커져서 가렸다 (2027-01-01 사용자: 작게, 특히 세로로)
+pub fn image(g: &Guide) -> Rgb {
+    let edge = 2;
     let n = g.seen.iter().filter(|v| **v).count();
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let font = |v: f64| {
+        let font = |v: i32| {
             CreateFontW(
-                -px(v), 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0,
+                -v, 0, 0, 0, FW_BOLD.0 as i32, 0, 0, 0,
                 DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, ANTIALIASED_QUALITY.0 as u32,
                 (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32, w!("Malgun Gothic"),
             )
         };
-        let (big, small) = (font(16.0), font(13.0));
+        let (big, small) = (font(14), font(12));
         let width = |f: HFONT, t: &str| {
             let (t, mut z) = (t.encode_utf16().collect::<Vec<u16>>(), SIZE::default());
             let old = SelectObject(dc, f);
@@ -101,7 +99,7 @@ pub fn image(g: &Guide, s: f64) -> Rgb {
             z.cx
         };
         let count = if n == KINDS.len() { "모두 인식".to_string() } else { format!("{n}/{}", KINDS.len()) };
-        let (padx, pady, sign, gap, th, rh) = (px(11.0), px(7.0), px(17.0), px(14.0), px(25.0), px(18.0));
+        let (padx, pady, sign, gap, th, rh) = (8, 5, 14, 10, 19, 13);
         let row = sign + width(small, "식료품") + gap + width(small, "미인식");
         let w = row.max(width(big, &g.city) + gap + width(small, &count)) + padx * 2;
         let h = pady * 2 + th + rh * KINDS.len() as i32;
@@ -213,8 +211,8 @@ pub fn start(force: bool) {
         let Some(list) = window(w!("PriceNanbanList"), Some(list_proc), HBRUSH::default(), 242) else { return };
         let Some(boxes) = window(w!("PriceNanbanBox"), Some(box_proc), CreateSolidBrush(rgb(BOX)), 235) else { return };
         SetTimer(list, 1, 50, None);
-        // 지금 그려 둔 것: (안내, 게임 창 자리, dpi)
-        let mut drawn: Option<(Guide, (i32, i32), u32)> = None;
+        // 지금 그려 둔 것: (안내, 게임 창 자리)
+        let mut drawn: Option<(Guide, (i32, i32))> = None;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message != WM_TIMER || msg.hwnd != list {
@@ -232,21 +230,20 @@ pub fn start(force: bool) {
                 }
                 continue;
             };
-            let dpi = GetDpiForWindow(capture::hwnd(g.win)).max(96);
             let (l, t, _, _) = capture::frame_rect(g.win); // 캡처 화면 (0,0) = 바깥 테두리 왼쪽 위
-            let cur = (g, (l, t), dpi);
+            let cur = (g, (l, t));
             if drawn.as_ref() == Some(&cur) {
                 continue;
             }
-            show(&cur.0, (l, t), dpi, list, boxes);
+            show(&cur.0, (l, t), list, boxes);
             drawn = Some(cur);
         }
     });
 }
 
-unsafe fn show(g: &Guide, (l, t): (i32, i32), dpi: u32, list: HWND, boxes: HWND) {
+unsafe fn show(g: &Guide, (l, t): (i32, i32), list: HWND, boxes: HWND) {
     unsafe {
-        let im = image(g, dpi as f64 / 96.0);
+        let im = image(g);
         let (w, h) = (im.w as i32, im.h as i32);
         *IMAGE.lock().unwrap() = Some(im);
         // 창 왼쪽, 세로는 창 가운데에 맞춘다. 게임 화면 위아래와 모니터 왼쪽 밖으로는 나가지 않는다
@@ -271,7 +268,7 @@ unsafe fn show(g: &Guide, (l, t): (i32, i32), dpi: u32, list: HWND, boxes: HWND)
 /// 게임 그림 위에 안내를 겹쳐 그린다 (점검·시험)
 #[allow(dead_code)]
 pub fn mock(game: &Rgb, g: &Guide, left: usize) -> Rgb {
-    let im = image(g, 1.0);
+    let im = image(g);
     let (w, h) = (game.w + left, game.h.max(im.h));
     let mut o = Rgb::new(w, h, vec![40; w * h * 3]);
     let mut blit = |s: &Rgb, x0: i64, y0: i64| {
@@ -315,9 +312,9 @@ mod tests {
         g.first = Some(15);
         g.seen = [true; 20];
         assert!(missing_rows(&g).is_empty());
-        let a = image(&g, 1.0);
+        let a = image(&g);
         g.seen[0] = false;
-        let b = image(&g, 1.0);
+        let b = image(&g);
         assert_eq!(a.w.abs_diff(b.w) < 60, true);
         assert_ne!(a.data, b.data);
     }

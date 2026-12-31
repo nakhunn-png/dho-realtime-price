@@ -19,7 +19,7 @@ window.DHO_CONFIG = {
   solo: ["에이레네"],
   // 게임 서버 접속 주소 → 서버 (실시간감시가 지금 들어가 있는 서버를 아는 데 씀. 2026-11-11 확인)
   // 실시간감시 최신 버전: 지도를 연 PC의 실시간감시가 이보다 낮으면(또는 버전을 안 보내는 옛 exe면) "최신버전이 아닙니다. (최신버전 3.1)"
-  latest: { "감지기": "3.54", "에이레네": "3.54", "모듈": "1.4.7" },   // 2026-12-21 사용자 "전부 다 즉시 배포": 3.54·1.4.7 (minVer 는 그대로, 구버전 안내 필요 없음) · 2026-12-14 사용자: 3.53·1.4.6 (구버전 안내·버전 기록·가격 유지) → 아니면 "최신버전으로 업데이트" 안내
+  latest: { "감지기": "3.56", "에이레네": "3.56", "모듈": "1.5.2" },   // "에이레네"는 3.55까지의 에이레네용 감지기에 새 버전을 알리려고 둔다 (3.56부터 감지기 하나) · 2026-12-21 사용자 "전부 다 즉시 배포": 3.54·1.4.7 (minVer 는 그대로, 구버전 안내 필요 없음) · 2026-12-14 사용자: 3.53·1.4.6 (구버전 안내·버전 기록·가격 유지) → 아니면 "최신버전으로 업데이트" 안내
   // 이보다 낮은 감지기·모듈은 웹이 다운로드 칸만 남기고 어둡게 + "최신버전(x)으로 다운로드하여 주세요." (하루동안 뜨지 않기). 최신이 아니라 최소 버전: 3.54~ 가 나와도 3.53 은 안 뜸
   minVer: { "감지기": "3.53", "에이레네": "3.53", "모듈": "1.4.6" },
   // 2026-11-21 사용자: 구글 드라이브 배포 중단 → download(드라이브 폴더) 뺌. 받기는 GitHub 릴리즈만
@@ -27,8 +27,8 @@ window.DHO_CONFIG = {
   // 파일 이름은 영어여야 함 (GitHub가 한글 이름을 default.exe로 바꿈). 릴리즈 페이지에는 '헬폴 감지기.exe' 같은 한글 이름표가 보임
   release: {
     page: "https://github.com/nakhunn-png/dho-realtime-price/releases/latest",
-    헬폴: "https://github.com/nakhunn-png/dho-realtime-price/releases/latest/download/HelPol-Gamjigi.exe",
-    에이레네: "https://github.com/nakhunn-png/dho-realtime-price/releases/latest/download/Eirene-Gamjigi.exe",
+    // 3.56부터 감지기 하나로 세 서버 (2026-12-31 사용자). 예전 주소의 HelPol-·Eirene-Gamjigi.exe 도 같은 파일로 함께 올린다
+    감지기: "https://github.com/nakhunn-png/dho-realtime-price/releases/latest/download/Gamjigi.exe",
   },
   // 2026-11-27 사용자 "돈은 절대 내기 싫어, 트래픽은 늘리고 싶어": 큰 지도 그림은 Firebase Hosting(월 10GB) 대신
   // GitHub 공개 저장소의 assets/ 를 jsDelivr(무료 CDN)로 받는다. 못 받으면 이 사이트의 map/ 그대로 (app.js setLayer)

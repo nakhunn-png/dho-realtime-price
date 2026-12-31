@@ -10,12 +10,12 @@ DHO Navigator 모듈 "타이거냥이 시세공유 및 남만 모듈"(com.tigern
 - 게임 메모리 읽기나 키보드·마우스 입력 자동화는 하지 않습니다.
 
 ## 폴더
-- `module` — 모듈에 들어가는 manifest, service, 패널 (1.5.1)
+- `module` — 모듈에 들어가는 manifest, service, 패널 (1.5.2)
 - `rust/modside` — sidecar 본체 (Navigator와 ndjson-v1로 통신)
 - `rust/crates/recog` — 화면 글자·숫자 인식
 - `rust/crates/capture` — 게임 창 캡처
 - `rust/crates/netaddr` — 접속한 게임 서버 주소로 서버 판별
-- `rust/crates/gamji/src/{config,cloud,nav}.rs` — 설정 읽기, Firebase 업로드, 웹 지도 네비(127.0.0.1 /api/nav)
+- `rust/crates/gamji/src/{config,cloud,nav,nbhud}.rs` — 설정 읽기, Firebase 업로드, 웹 지도 네비(127.0.0.1 /api/nav), 무역 상인 창 안내
 - `web/config.js`, `web/data/*.json` — 빌드할 때 exe 안에 들어가는 공개 설정·품목·도시 목록
 
 ## 빌드 (Windows x86_64, Rust 2024 edition)

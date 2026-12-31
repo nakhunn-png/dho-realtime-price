@@ -3,7 +3,7 @@
 //! Navigator 모듈 HUD 는 측량이 없으면(도시) 숨고, service ↔ HUD 메시지도 오가지 않아서
 //! 감지기 HUD(gamji/src/ui.rs)처럼 sidecar 가 클릭이 통과하는 창을 게임 창 위쪽 가운데에 직접 그린다.
 //!
-//! - 위 줄(상태): 늘 보인다. `헬레네 · 리스본` / `서버 확인 중` / `서버 모름`
+//! - 위 줄(상태): `헬레네 · 리스본`. 1.5.2부터 늘 띄우지 않고 「○○ 캐릭터 확인」·도착·서버 알림(3초)이 떠 있는 동안만 보인다 (2026-12-31 사용자)
 //! - 아래 줄(알림): 정한 시간만 보인다. 4초 이상 알림이 떠 있으면 다음 것은 기다리고, 같은 key 는 바로 바꾼다(대기 최대 3개)
 //! - 게임 창이 맨 앞이고 최소화되지 않았을 때만 보인다 (다른 프로그램 위를 가리지 않게)
 //! - 게임에는 아무것도 하지 않는다: 우리 창을 게임 창 위에 겹쳐 그릴 뿐이다
@@ -807,6 +807,11 @@ fn run(st: Arc<Mutex<State>>) {
     }
 }
 
+/// 위 줄(서버 · 도시)을 함께 띄우는 알림: 캐릭터 확인, 도착, 서버. 알림이 꺼지면 위 줄도 같이 꺼진다
+fn with_status(key: &str) -> bool {
+    matches!(key, "name" | "city" | "server")
+}
+
 /// 0.1초마다: 알림 차례 넘기기 → 보일지 정하기 → 내용·자리가 바뀌었을 때만 다시 그리기
 fn tick(st: &Arc<Mutex<State>>, wnd: HWND, shown: &mut Option<(View, (i32, i32, i32, i32))>) {
     let t = now();
@@ -841,10 +846,10 @@ fn tick(st: &Arc<Mutex<State>>, wnd: HWND, shown: &mut Option<(View, (i32, i32, 
         } else if s.sea || s.off {
             // 도시 밖·HUD 끄기: 아무것도 그리지 않는다 (rows 가 비면 창을 숨김)
         } else {
-            if !s.status.is_empty() {
-                rows.push((s.status.clone(), false));
-            }
             if let Some((l, _)) = &s.cur {
+                if with_status(l.key) && !s.status.is_empty() {
+                    rows.push((s.status.clone(), false));
+                }
                 rows.push((l.parts.clone(), true));
             }
         }

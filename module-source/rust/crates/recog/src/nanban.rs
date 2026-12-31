@@ -55,10 +55,10 @@ pub fn culture_of(city: &str) -> Option<&'static str> {
 // 모서리 기준 위치 (게임 UI는 해상도와 관계없이 픽셀 크기가 같다)
 const CULTURE_BOX: (i64, i64, i64, i64) = (22, 38, 224, 62);
 const CITY_ROW0: i64 = 101;
-const KIND_ROW0: i64 = 241;
-const ROW_H: i64 = 20;
-const ROWS: i64 = 5;
-const LIST_X: (i64, i64) = (28, 233);
+pub const KIND_ROW0: i64 = 241;
+pub const ROW_H: i64 = 20;
+pub const ROWS: i64 = 5;
+pub const LIST_X: (i64, i64) = (28, 233);
 const ICON_X: i64 = 30;
 const ICON_DY: i64 = 2;
 const ICON: i64 = 16;
@@ -85,7 +85,7 @@ pub fn tick_y(t: u8) -> i64 {
 // 도시 목록 첫 줄 41, 분류 목록 첫 줄 169 (가로 칸은 남만과 같음), 그래프 세로축 x 303, 0틱 바닥 y 201 (축 끝 아래 밝은 바닥선, 남만 Y0 와 같은 규칙).
 // 점 11개 간격·세로 크기(161px = 100틱)는 남만과 같아 틱 변환도 남만과 같다 (1px ≈ 0.62틱)
 pub const XIAN: &str = "서안";
-const X_KIND_ROW0: i64 = 169;
+pub const X_KIND_ROW0: i64 = 169;
 const X_AXIS: i64 = 303;
 const X_Y0: i64 = 201;
 /// 창 가운데 칸막이까지 (교역 창 모서리 찾기가 칸막이를 잡기도 한다, 실측 673 → 945)
@@ -289,25 +289,46 @@ impl NanbanReader {
     }
 
     fn read_kind_at(&mut self, rgb: &Rgb, cx: i64, cy: i64, row0: i64) -> Option<String> {
-        for k in 0..ROWS {
+        let k = Self::kind_row(rgb, cx, cy, row0)?;
+        self.kind_name(rgb, cx, cy + row0 + k * ROW_H)
+    }
+
+    /// 분류 목록에서 고른(청록) 줄
+    fn kind_row(rgb: &Rgb, cx: i64, cy: i64, row0: i64) -> Option<i64> {
+        (0..ROWS).find(|k| {
             let y = cy + row0 + k * ROW_H;
-            if teal_ratio(&rgb.crop(cx + LIST_X.0, y, cx + LIST_X.1, y + ROW_H)) > 0.4 {
-                let m = white(&rgb.crop(cx + NAME_X0, y, cx + LIST_X.1, y + ROW_H), 170);
-                let mut hs = std::collections::hash_map::DefaultHasher::new();
-                (m.w, m.h, &m.data).hash(&mut hs);
-                let key = hs.finish();
-                if let Some(v) = self.kind_cache.get(&key) {
-                    return Some(v.clone());
-                }
-                let v = self.best(&m, &KINDS)?;
-                if self.kind_cache.len() > 2000 {
-                    self.kind_cache.clear();
-                }
-                self.kind_cache.insert(key, v.clone());
-                return Some(v);
-            }
+            teal_ratio(&rgb.crop(cx + LIST_X.0, y, cx + LIST_X.1, y + ROW_H)) > 0.4
+        })
+    }
+
+    /// 분류 목록 한 줄(위 y)의 이름
+    fn kind_name(&mut self, rgb: &Rgb, cx: i64, y: i64) -> Option<String> {
+        let m = white(&rgb.crop(cx + NAME_X0, y, cx + LIST_X.1, y + ROW_H), 170);
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        (m.w, m.h, &m.data).hash(&mut hs);
+        let key = hs.finish();
+        if let Some(v) = self.kind_cache.get(&key) {
+            return Some(v.clone());
         }
-        None
+        let v = self.best(&m, &KINDS)?;
+        if self.kind_cache.len() > 2000 {
+            self.kind_cache.clear();
+        }
+        self.kind_cache.insert(key, v.clone());
+        Some(v)
+    }
+
+    /// 분류 목록의 맨 윗줄에 보이는 분류 (KINDS 의 몇째). 고른 줄이 보이면 그 줄(kind)로, 밀려서 안 보이면 다섯 줄 중 셋 이상이 맞을 때만
+    pub fn first_kind(&mut self, rgb: &Rgb, cx: i64, cy: i64, row0: i64, kind: Option<&str>) -> Option<usize> {
+        let top = |name: &str, k: i64| {
+            let f = KINDS.iter().position(|v| *v == name)? as i64 - k;
+            (0..=KINDS.len() as i64 - ROWS).contains(&f).then_some(f as usize)
+        };
+        if let (Some(kind), Some(k)) = (kind, Self::kind_row(rgb, cx, cy, row0)) {
+            return top(kind, k);
+        }
+        let got: Vec<usize> = (0..ROWS).filter_map(|k| self.kind_name(rgb, cx, cy + row0 + k * ROW_H).and_then(|n| top(&n, k))).collect();
+        got.iter().copied().find(|f| got.iter().filter(|v| *v == f).count() >= 3)
     }
 
     /// 빠른 읽기 (2026-11-19, 아래 방향키를 누르고 있으면 분류가 0.03초마다 바뀐다): 왼쪽 위 모양이 마지막으로 다 읽었을 때와 같고

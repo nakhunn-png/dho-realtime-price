@@ -90,9 +90,78 @@ impl NbTrack {
     }
 }
 
+/// 도시마다 읽은 분류 (무역 상인 창 왼쪽 안내). 창을 열어 둔 동안은 계속 기억하고, 닫았다가 다시 열면 처음부터 (2026-12-31 사용자).
+/// 닫힘 = 창이 없는 화면을 본 것. 최소화 등으로 새 화면이 없는 동안은 닫힌 것이 아니고, 한 장만 잠깐 안 읽힌 것도 닫힌 것으로 치지 않는다
+#[derive(Default)]
+pub struct NbSeen {
+    /// 창이 안 보이기 시작한 때
+    gone_at: Option<f64>,
+    by_city: HashMap<String, [bool; 20]>,
+}
+
+/// 이만큼 떨어진 두 화면에서 창이 안 보이면 닫힌 것
+pub const NB_GONE_SEC: f64 = 0.3;
+/// 안 보인 화면이 한 장뿐이어도 다시 보일 때까지 이만큼 걸렸으면 닫았다 연 것
+pub const NB_REOPEN_SEC: f64 = 1.0;
+
+impl NbSeen {
+    /// 창이 보이는 화면마다 부른다
+    pub fn open(&mut self, t: f64) {
+        if self.gone_at.take().is_some_and(|g| t - g >= NB_REOPEN_SEC) {
+            self.by_city.clear();
+        }
+    }
+
+    /// 창이 없는 화면마다 부른다
+    pub fn gone(&mut self, t: f64) {
+        if t - *self.gone_at.get_or_insert(t) >= NB_GONE_SEC {
+            self.by_city.clear();
+        }
+    }
+
+    pub fn mark(&mut self, city: &str, kind: &str) {
+        if let Some(i) = crate::nanban::KINDS.iter().position(|k| *k == kind) {
+            self.by_city.entry(city.to_string()).or_default()[i] = true;
+        }
+    }
+
+    pub fn get(&self, city: &str) -> [bool; 20] {
+        self.by_city.get(city).copied().unwrap_or_default()
+    }
+
+    /// 다른 캐릭터·서버
+    pub fn clear(&mut self) {
+        self.by_city.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seen_by_city() {
+        let mut s = NbSeen::default();
+        s.open(1000.0);
+        s.mark("에도", "식료품");
+        s.mark("에도", "잡화");
+        assert_eq!(s.get("에도").iter().filter(|v| **v).count(), 2);
+        assert!(s.get("에도")[0] && s.get("에도")[19] && !s.get("사카이")[0]);
+        s.open(9000.0); // 두 시간 넘게 열어 둠 (사이에 새 화면이 없어도)
+        assert!(s.get("에도")[0]);
+        s.gone(9000.1); // 한 장만 안 읽힘
+        s.open(9000.2);
+        assert!(s.get("에도")[0]);
+        s.gone(9001.0); // 닫음
+        s.gone(9001.4);
+        s.open(9001.6); // 바로 다시 엶
+        assert!(!s.get("에도")[0]);
+        s.mark("에도", "식료품");
+        s.gone(9002.0); // 닫힌 화면을 한 장밖에 못 봄
+        s.open(9003.5);
+        assert!(!s.get("에도")[0]);
+    }
+
     use std::collections::HashSet;
 
     fn scr(city: &str, pts: u8, state: &str) -> NanbanScreen {

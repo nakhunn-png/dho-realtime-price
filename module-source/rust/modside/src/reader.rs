@@ -14,8 +14,8 @@
 //!   남만 창이 열려 있으면 그 자리만 빠르게 읽는다 (교역 창 읽기 건너뜀). `tick` = 틱 HUD 자리 (캡처 좌표, 마지막 점 높이)
 //!
 //! 지금 범위 밖 (감지기에만 있음): 목록에 없는 도시, 캐릭터 별, 네비.
-use recog::nbtrack::NbTrack;
-use recog::nanban::{NanbanReader, NanbanScreen, POINTS, WIN_W, X_WIN_W, tick_y, xian_tick_y};
+use recog::nbtrack::{NbSeen, NbTrack};
+use recog::nanban::{KIND_ROW0, X_KIND_ROW0, NanbanReader, NanbanScreen, POINTS, WIN_W, X_WIN_W, tick_y, xian_tick_y};
 use recog::text::is_guild_city;
 use recog::{Pct, Recognizer, Rgb, TradeScreen};
 use serde_json::{Value, json};
@@ -77,6 +77,16 @@ pub fn mark(a: &Option<(String, String)>) -> &'static str {
         Some(_) => "?",
         None => "",
     }
+}
+
+/// 1.5.2 무역 상인 창 왼쪽 안내에 보일 것 (nbhud.rs)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guide {
+    pub corner: (i64, i64),
+    pub city: String,
+    pub seen: [bool; 20],
+    pub first: Option<usize>,
+    pub row0: i64,
 }
 
 /// 화면 한 장을 읽은 결과로 생긴 일
@@ -149,6 +159,9 @@ pub struct Reader {
     /// 틱 HUD: (캡처 x, 캡처 y = 마지막 점 높이, 틱). 남만 창이 자리 잡았을 때만 Some
     /// 1.0.10 (2026-11-27 사용자 "hud에 소숫점도"): 틱은 소수 (반올림 전 값, 못 읽으면 정수)
     pub tick: Option<(i64, i64, f32)>,
+    /// 1.5.2: 무역 상인 창이 열려 있고 고른 도시를 알 때만
+    pub guide: Option<Guide>,
+    nb_got: NbSeen,
     // ---- 도시 국적 (1.4.0, 감지기 3.49 와 같음) ----
     ally: recog::ally::AllyReader,
     /// 지난 지명 읽기의 마을 표시 ('동맹국'|'영지', 국가 번호, 도시명 끝 x)
@@ -202,6 +215,8 @@ impl Reader {
             nb_last: None,
             nb_seen: None,
             tick: None,
+            guide: None,
+            nb_got: NbSeen::default(),
             ally: recog::ally::AllyReader::new(),
             town_ally: None,
             inv_at: None,
@@ -232,6 +247,12 @@ impl Reader {
         self.news.clear();
         self.news_seq = None;
         self.nb_reset();
+        self.nb_got.clear();
+    }
+
+    /// 서버·캐릭터가 바뀜: 무역 상인 창에서 읽은 분류를 처음부터
+    pub fn forget_nanban(&mut self) {
+        self.nb_got.clear();
     }
 
     fn nb_reset(&mut self) {
@@ -241,6 +262,7 @@ impl Reader {
         self.nb_last = None;
         self.nb_seen = None;
         self.tick = None;
+        self.guide = None;
     }
 
     /// 2026-12-11: 이 창에서 전에 읽어 둔 도시를 이어 쓴다 (클라이언트 바꾸기). 지명이 보이면 다음 읽기에서 고친다
@@ -275,7 +297,7 @@ impl Reader {
                 } else {
                     NanbanReader::read_points_raw(rgb, cx, cy)
                 };
-                self.nb_step(scr, raw, (cx, cy), t, &mut out);
+                self.nb_step(rgb, scr, raw, (cx, cy), t, &mut out);
                 return (true, out);
             }
             self.nb_reset();
@@ -297,6 +319,7 @@ impl Reader {
                 self.sent_near.clear();
                 self.noted = None;
                 self.nb_reset();
+                self.nb_got.gone(t);
                 self.t_resend = t;
                 // 1.4.0 도시관리 '투자 상황' 창: 보이는 동안은 교역 창처럼 빠르게 (목록을 내리면 아래 국가도 읽는다)
                 let inv = self.invest_step(rgb, off, &mut out);
@@ -320,7 +343,7 @@ impl Reader {
                 if let Some(scr) = self.nb.read(rgb, cx, cy) {
                     self.nb_corner = Some((cx, cy));
                     let raw = NanbanReader::read_points_raw(rgb, cx, cy);
-                    self.nb_step(scr, raw, (cx, cy), t, &mut out);
+                    self.nb_step(rgb, scr, raw, (cx, cy), t, &mut out);
                 }
             }
             // 1.2.0 (2026-11-29 사용자 "서안 그래프"): 서안 동방 무역 상인 '동방 특산품 정보' 창. 남만과 같은 그래프 (161px = 100틱)
@@ -331,11 +354,12 @@ impl Reader {
                     self.nb_corner = Some((cx, cy));
                     self.nb_xian = true;
                     let raw = NanbanReader::read_xian_raw(rgb, cx, cy);
-                    self.nb_step(scr, raw, (cx, cy), t, &mut out);
+                    self.nb_step(rgb, scr, raw, (cx, cy), t, &mut out);
                 }
             }
             Some(tr) => {
                 self.nb_reset();
+                self.nb_got.gone(t);
                 self.t_trade = t;
                 self.trade_step(&tr, t, &mut out);
             }
@@ -395,13 +419,23 @@ impl Reader {
     /// 남만무역정보 창 (감지기 collector.rs `nanban_step` 의 읽기 부분). 올리기는 upload.rs
     fn nb_step(
         &mut self,
+        rgb: &Rgb,
         scr: NanbanScreen,
         raw: Option<[f32; POINTS]>,
         corner: (i64, i64),
         t: f64,
         out: &mut Vec<Event>,
     ) {
-        if !self.nb_track.settle(&scr, t) {
+        let good = self.nb_track.settle(&scr, t);
+        // 1.5.2 왼쪽 안내 (2026-12-31 사용자): 고른 도시에서 읽은 분류와 미인식. 도시를 모르면(목록을 펼친 중 등) 띄우지 않는다
+        self.nb_got.open(t);
+        if let (true, Some(c), Some(k), true) = (good, &scr.city, &scr.kind, scr.pts.is_some()) {
+            self.nb_got.mark(c, k);
+        }
+        let row0 = if self.nb_xian { X_KIND_ROW0 } else { KIND_ROW0 };
+        let first = self.nb.first_kind(rgb, corner.0, corner.1, row0, scr.kind.as_deref());
+        self.guide = scr.city.clone().map(|city| Guide { corner, seen: self.nb_got.get(&city), city, first, row0 });
+        if !good {
             // 도시·분류를 바꾸는 중 (오른쪽이 아직 앞 것일 수 있음): 앞 도시의 틱 HUD도 지운다
             self.tick = None;
             return;
@@ -681,5 +715,44 @@ impl Reader {
         }
         self.sent_near.extend(new.iter().cloned());
         out.push(Event::Near { good, items: new });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.5.2 왼쪽 안내: 진짜 게임 그림을 차례로 보여 주며 읽은 분류가 쌓이고, 도시마다 따로 세고, 창을 닫으면 사라진다
+    #[test]
+    fn guide_follows_the_window() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rust-3.54/crates/recog/tests/nanban");
+        if !dir.exists() {
+            return; // 다른 유저의 이름이 보여 저장소에 없는 그림
+        }
+        let load = |f: &str| recog::pngio::load_rgb(&std::fs::read(dir.join(f)).unwrap()).unwrap();
+        let mut rd = Reader::new(Recognizer::new::<&str>(&[], &[], None));
+        let mut t = 1000.0;
+        let mut show = |rd: &mut Reader, im: &Rgb, sec: f64| {
+            let end = t + sec;
+            while t < end {
+                rd.frame(im, (2, 39), t);
+                t += 0.1;
+            }
+            rd.guide.clone().map(|g| (g.city, g.first, (0..20).filter(|i| g.seen[*i]).collect::<Vec<_>>()))
+        };
+        let (edo1, edo2, sakai, menu) = (load("01.png"), load("08.png"), load("11.png"), load("12.png"));
+        assert_eq!(show(&mut rd, &edo1, 0.1), Some(("에도".into(), Some(0), vec![]))); // 아직 자리 잡기 전 = 미인식
+        assert_eq!(show(&mut rd, &edo1, 1.0), Some(("에도".into(), Some(0), vec![0])));
+        assert_eq!(show(&mut rd, &edo2, 1.0), Some(("에도".into(), Some(0), vec![0, 1])));
+        assert_eq!(show(&mut rd, &sakai, 3.0), Some(("사카이".into(), Some(1), vec![5])));
+        assert_eq!(show(&mut rd, &menu, 1.0), None); // 문화권 목록을 펼친 중
+        assert_eq!(show(&mut rd, &edo1, 3.0), Some(("에도".into(), Some(0), vec![0, 1])));
+        let empty = Rgb::new(edo1.w, edo1.h, vec![90; edo1.w * edo1.h * 3]);
+        assert_eq!(show(&mut rd, &empty, 0.1), None); // 한 장만 안 읽힘
+        assert_eq!(show(&mut rd, &edo2, 3.0), Some(("에도".into(), Some(0), vec![0, 1])));
+        assert_eq!(show(&mut rd, &empty, 1.0), None); // 창을 닫음
+        assert_eq!(show(&mut rd, &edo2, 3.0), Some(("에도".into(), Some(0), vec![1]))); // 다시 열면 처음부터 (2026-12-31 사용자)
+        rd.forget_nanban();
+        assert_eq!(show(&mut rd, &edo2, 1.0).unwrap().2, vec![1]); // 식료품은 잊고, 지금 보이는 조미료만 다시
     }
 }

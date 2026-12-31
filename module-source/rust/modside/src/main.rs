@@ -30,6 +30,8 @@ mod hud;
 #[path = "../../crates/gamji/src/nav.rs"]
 #[allow(dead_code)]
 mod nav;
+#[path = "../../crates/gamji/src/nbhud.rs"]
+mod nbhud;
 mod reader;
 mod upload;
 
@@ -316,7 +318,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.1";
+pub const MODULE_VERSION: &str = "1.5.2";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -930,7 +932,12 @@ fn worker(
     data: Option<PathBuf>,
     stop: Arc<AtomicBool>,
 ) {
-    let hud = HUD.get_or_init(|| Hud::start(false)).clone();
+    let hud = HUD
+        .get_or_init(|| {
+            nbhud::start(false);
+            Hud::start(false)
+        })
+        .clone();
     let mut up = upload::Uploader::new(data.as_ref());
     log(&format!(
         "[올리기] {}",
@@ -1069,6 +1076,7 @@ fn worker(
         // 1.0.4: 'HUD 끄기'는 위 줄·알림만 숨긴다 (남만 틱 HUD 는 보이게 게임 창은 그대로 준다)
         hud.set_game(want.as_ref().map(|w| w.hwnd));
         hud.set_off(HUD_OFF.load(Ordering::Relaxed));
+        nbhud::set_off(HUD_OFF.load(Ordering::Relaxed));
         // 대상 창이 바뀜: 복사를 새로 시작하고 읽던 것을 버린다 (같은 창의 크기 변화는 그대로, 활성이 아니면 대상 없음)
         let same = match (&cur, &want) {
             (Some(a), Some(b)) => {
@@ -1239,6 +1247,7 @@ fn worker(
                 // 다른 캐릭터면 이름 창을 다시 띄울 수 있게 ('나중에'를 눌렀으면 그대로)
                 asked_mismatch = said_later;
             }
+            rd.forget_nanban();
             let d = json!({ "kind": "server", "server": srv });
             emit(role, d.clone());
             checked = true;
@@ -1296,6 +1305,7 @@ fn worker(
             log(&l);
         }
         hud.set_tick(rd.tick);
+        nbhud::set(rd.guide.clone().map(|g| nbhud::Guide { win: tg.hwnd, corner: g.corner, city: g.city, seen: g.seen, first: g.first, row0: g.row0 }));
         // 1.0.2: 바다에서는 게임 화면 HUD 를 숨긴다 (도착하면 City 이벤트보다 먼저 풀려 '도착' 알림은 보인다)
         // 1.0.5: 바다 지명을 읽었을 때가 아니라 '도시를 읽은 상태가 아닐 때' 숨긴다. 바다에서 모듈을 켜거나 게임 창에 다시 붙으면
         // 바다 지명을 못 읽는 동안 sea 가 false 로 남아 '헬레네' 같은 HUD 가 바다에서 떴다. 도시 HUD 는 도시를 읽은 뒤에만
@@ -1793,6 +1803,7 @@ fn hud_test() {
         hud::set_style(hud::Style::from_json(&v), false);
     }
     let h = Hud::start(true);
+    nbhud::start(true);
     h.set_game(Some(g));
     h.set_sea(false); // 1.0.2 부터 처음은 바다(숨김)라 시험에서는 끈다
     h.set_status(status_parts(&None, false, &None));
@@ -1836,6 +1847,9 @@ fn hud_test() {
             150 + recog::nanban::tick_y(v),
             v as f32 + 0.3,
         )));
+        // 1.5.2 왼쪽 안내: 0.25초마다 하나씩 읽히는 모습
+        let n = i / 2;
+        nbhud::set(Some(nbhud::Guide { win: g, corner: (300, 150), city: "안평".into(), seen: std::array::from_fn(|k| k < n && k != 6), first: Some(n.saturating_sub(4).min(15)), row0: recog::nanban::KIND_ROW0 }));
         std::thread::sleep(Duration::from_millis(100));
     }
     std::thread::sleep(Duration::from_millis(2000));

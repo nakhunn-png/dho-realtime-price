@@ -213,6 +213,37 @@ const NAV_MS: u64 = 250;
 const NAV_HD_STEP: f64 = 0.5;
 const NAV_HD_JUMP: f64 = 20.0;
 const NAV_LOST_SEC: f64 = 5.0;
+/// 2027-01-01 (사용자, Navigator 제작자 안내): 바다 좌표는 Navigator 가 읽은 것을 받는다 (services/pipe.js 가 `navi` 로 보냄).
+/// 그동안 이 프로그램은 좌표를 읽으려고 화면을 복사하지 않는다. 5초마다 전체 한 장은 그대로 (사용자)
+static NAVI: Mutex<Option<Navi>> = Mutex::new(None);
+/// 이만큼 소식이 없으면 Navigator 좌표가 끊긴 것으로 보고 다시 직접 읽는다 (pipe.js 는 1초마다 다시 보낸다)
+const NAVI_LOST_SEC: f64 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Navi {
+    x: u32,
+    y: u32,
+    hd: Option<f64>,
+    at: f64,
+}
+
+impl Navi {
+    /// `{kind:"navi", x, y, hd}`. 좌표가 없거나 지도 밖이면 None (= 지금 못 읽음)
+    fn parse(v: &Value, at: f64) -> Option<Navi> {
+        let n = |k: &str, max: f64| v[k].as_f64().map(f64::round).filter(|n| (0.0..max).contains(n));
+        Some(Navi {
+            x: n("x", 16384.0)? as u32,
+            y: n("y", 8192.0)? as u32,
+            hd: v["hd"].as_f64().filter(|d| d.is_finite()).map(|d| d.rem_euclid(360.0)),
+            at,
+        })
+    }
+
+    fn now(t: f64) -> Option<Navi> {
+        NAVI.lock().unwrap().filter(|n| t - n.at <= NAVI_LOST_SEC)
+    }
+}
+
 /// 1.5.1 (2026-12-30 사용자): 배 위치는 스캐너·모험 모듈·시세 모듈 가운데 먼저 켠 쪽만 읽는다. 켤 때와 패널 「새로고침」을 누를 때만 확인한다
 static TURN: OnceLock<Arc<nav::Turn>> = OnceLock::new();
 
@@ -321,7 +352,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.4";
+pub const MODULE_VERSION: &str = "1.5.5";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -997,6 +1028,8 @@ fn worker(
     let mut nav_cap: Option<(isize, capture::WindowCapture, f64)> = None;
     // 지난 바퀴에 웹 지도가 연결돼 있었는지 (1.2.1)
     let mut map_was = false;
+    // Navigator 좌표를 쓰고 있는 창, 그 좌표를 마지막으로 지도에 넘긴 시각, 나침반과 견준 때
+    let (mut navi_was, mut navi_at, mut t_cmp): (Option<isize>, f64, f64) = (None, 0.0, 0.0);
     let mut update_told: Option<String> = None;
     // 1.0.14: 마지막으로 맨 앞에 있던 게임 창 (Navigator 목록에 없어도 읽는다), 확인 시각
     let (mut last_fg, mut t_fg): (Option<isize>, f64) = (None, 0.0);
@@ -1148,8 +1181,35 @@ fn worker(
         } else {
             survey.lock().unwrap().clone()
         };
+        // Navigator 좌표는 측량 원본 창의 것이다. 그 창을 모르면 쓰지 않는다
+        let navi = Navi::now(t).filter(|_| sv.is_some());
+        let navi_h = navi.and(sv.as_ref()).map(|s| s.hwnd);
+        if let (Some(n), Some(s)) = (navi, sv.as_ref()) {
+            if n.at != navi_at {
+                navi_at = n.at;
+                let who = if cur.as_ref().is_some_and(|c| c.hwnd == s.hwnd) {
+                    matched.clone().or_else(|| chr.clone())
+                } else {
+                    announced.get(&s.pid).cloned()
+                }
+                .unwrap_or_default();
+                navs.entry(s.hwnd).or_default().step(&nav_hub, s.hwnd, &who, Some((n.x, n.y)), t, n.hd, None);
+            }
+        }
+        if navi_h != navi_was {
+            log(match navi_h {
+                Some(_) => "[네비] Navigator 가 읽은 좌표를 씁니다 · 좌표를 읽으려고 화면을 복사하지 않습니다",
+                None => "[네비] Navigator 좌표가 끊김 · 직접 읽습니다",
+            });
+            // 입항·상륙: 5초를 기다리지 않고 바로 화면을 본다
+            if let Some(c) = cap.as_ref().filter(|c| c.interval_ms() == capture::HOLD_MS) {
+                c.set_interval(if map_on { NAV_MS } else { SEA_MS });
+            }
+            navi_was = navi_h;
+        }
         let nav_h = sv
             .as_ref()
+            .filter(|_| navi_h.is_none())
             .map(|s| s.hwnd)
             .filter(|h| cur.as_ref().map(|c| c.hwnd) != Some(*h));
         if nav_cap.as_ref().map(|n| n.0) != nav_h {
@@ -1159,7 +1219,7 @@ fn worker(
                 // 그 창을 이제 본 복사에서 읽으면 배를 지우지 않고 이어 간다
                 if let Some(s) = navs
                     .get_mut(&h)
-                    .filter(|_| cur.as_ref().map(|c| c.hwnd) != Some(h))
+                    .filter(|_| cur.as_ref().map(|c| c.hwnd) != Some(h) && navi_h != Some(h))
                 {
                     if s.t_nav > 0.0 {
                         nav_hub.drop_ship(h);
@@ -1369,13 +1429,22 @@ fn worker(
             None => (None, None),
         };
         let who = matched.clone().or_else(|| chr.clone()).unwrap_or_default();
-        let sailing = navs
-            .entry(tg.hwnd)
-            .or_default()
-            .step(&nav_hub, tg.hwnd, &who, coords, t, hd, bw);
+        // 이 창의 좌표를 Navigator 에서 받는 중이면 위에서 이미 지도에 넘겼다. 화면에서도 좌표가 보일 때만(바다) 복사를 줄인다
+        let by_navi = navi.filter(|_| navi_h == Some(tg.hwnd));
+        let sailing = if by_navi.is_some() {
+            coords.is_some()
+        } else {
+            navs.entry(tg.hwnd)
+                .or_default()
+                .step(&nav_hub, tg.hwnd, &who, coords, t, hd, bw)
+        };
+        if let (Some(n), Some(co), true) = (by_navi, coords, t - t_cmp > 60.0) {
+            t_cmp = t;
+            log(&format!("[네비 점검] Navigator {},{} 방향 {:?} · 화면 {},{} 나침반 {hd:?} 뱃머리 {bw:?}", n.x, n.y, n.hd, co.0, co.1));
+        }
         // 지금 안 보는 창(다른 클라이언트로 바뀜)의 배는 좌표가 끊긴 것처럼 지운다
         navs.retain(|h, s| {
-            let gone = *h != tg.hwnd && Some(*h) != nav_h && t - s.t_nav > NAV_LOST_SEC;
+            let gone = *h != tg.hwnd && Some(*h) != nav_h && Some(*h) != navi_h && t - s.t_nav > NAV_LOST_SEC;
             if gone && s.t_nav > 0.0 {
                 nav_hub.drop_ship(*h);
                 (s.t_nav, s.xy, s.hd, s.bw) = (0.0, None, None, None);
@@ -1387,6 +1456,9 @@ fn worker(
             c.set_interval(NB_MS);
         } else if open {
             c.set_interval(FAST_MS);
+        } else if sailing && by_navi.is_some() {
+            c.set_part(false);
+            c.set_interval(capture::HOLD_MS);
         } else if sailing {
             c.set_interval(if map_on { NAV_MS } else { SEA_MS });
         } else if rd.city.is_none() && !rd.sea && net.server.is_some() {
@@ -2071,6 +2143,8 @@ fn main() {
                     ));
                     NAMES_RECHECK.store(true, Ordering::SeqCst);
                     emit_names(&data);
+                } else if line["data"]["kind"] == "navi" {
+                    *NAVI.lock().unwrap() = Navi::parse(&line["data"], now());
                 } else if line["data"]["kind"] == "nav" {
                     // 1.5.1: 패널 네비 「새로고침」
                     if let Some(t) = TURN.get() {
@@ -2095,6 +2169,35 @@ fn main() {
     }
     stop.store(true, Ordering::SeqCst);
     let _ = w.join();
+}
+
+#[cfg(test)]
+mod navi_tests {
+    use super::{NavSt, Navi, nav};
+    use serde_json::json;
+
+    #[test]
+    fn reads_navigator_position() {
+        let n = Navi::parse(&json!({ "kind": "navi", "x": 16031.6, "y": 3216.2, "hd": -10.0 }), 5.0).unwrap();
+        assert_eq!((n.x, n.y, n.hd, n.at), (16032, 3216, Some(350.0), 5.0));
+        // 방향을 못 읽어도 좌표는 쓴다
+        assert_eq!(Navi::parse(&json!({ "x": 1, "y": 2, "hd": null }), 0.0).unwrap().hd, None);
+        // 끊김 · 지도 밖 · 엉뚱한 값
+        for v in [json!({ "kind": "navi" }), json!({ "x": null, "y": 2 }), json!({ "x": 20000, "y": 2 }), json!({ "x": 1, "y": -5 }), json!({ "x": "1", "y": 2 })] {
+            assert_eq!(Navi::parse(&v, 0.0), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn sends_navigator_position_to_map() {
+        let (hub, mut s) = (nav::NavHub::default(), NavSt::default());
+        assert!(s.step(&hub, 7, "", Some((100, 200)), 1.0, Some(90.0), None));
+        let v = hub.ship().unwrap();
+        assert_eq!((v["x"].as_u64(), v["y"].as_u64(), v["hd"].as_f64()), (Some(100), Some(200), Some(90.0)));
+        // 5초 넘게 끊기면 배를 지운다
+        assert!(!s.step(&hub, 7, "", None, 7.0, None, None));
+        assert!(hub.ship().is_none());
+    }
 }
 
 #[cfg(test)]

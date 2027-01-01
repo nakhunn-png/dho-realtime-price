@@ -20,7 +20,8 @@
     "storage.local",
     "network.session",
     "network.stream",
-    "actions.receive"
+    "actions.receive",
+    "navigation.read"
   ],
   "description": "게임 화면에서 서버·도시·교역소 매각 창을 읽어 매각 시세를 실시간 시세 지도(real-time-dho.web.app)에 올리고, 게임 화면 위쪽 가운데에 HUD로 보여 줍니다. 패널에서 교역품을 고르면 매각 시세가 기준(기본 100%) 이상인 도시에 말풍선을 Navigator 지도에 실시간으로 띄우고, 남만무역 탭에서 도시별 재고 틱·그래프를 봅니다.",
   "dockIcon": "assets/dock-icon.png",
@@ -180,5 +181,5 @@
       "surfaceId": "module.com.tigernyang.realtime-price.panel"
     }
   ],
-  "version": "1.5.4"
+  "version": "1.5.5"
 }

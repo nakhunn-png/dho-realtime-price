@@ -3,7 +3,7 @@
 // service ↔ HUD 메시지도 오가지 않아서. 2026-11-22). service는 시작, 설정 전달, 문제가 생겼을 때 Navigator 알림만 맡는다.
 // 4단계: sidecar가 읽고·HUD를 그리고·공유 서버(진짜 서버, 0.6.0부터)에 올린다. 자세한 기록은 sidecar가 데이터 폴더의 side-log.txt 에 남긴다.
 // 0.5.1: 설정 '캐릭터 이름'(등록자)을 sidecar에 넘긴다. 시작할 때는 input으로, 바뀌면 handle.send로.
-import { sidecars, notifications, settings, storage } from '@dho/sdk';
+import { sidecars, notifications, settings, storage, telemetry } from '@dho/sdk';
 import { noteSidecar, setMapPower, startPriceMap } from './pricemap.js';
 import { startUpdateCheck } from './update.js';
 
@@ -93,6 +93,33 @@ try {
   alarm(`시세 읽기 프로그램 시작 실패 · ${error?.code ?? 'sdk.failed'}`);
 }
 
+// 2027-01-01 (사용자, Navigator 제작자 안내): Navigator 가 읽은 배 좌표·방향을 sidecar 에 넘긴다 → sidecar 는 바다에서 좌표를 읽으려고 화면을 복사하지 않는다.
+// 바뀌면 바로(0.2초에 한 번까지), 그대로여도 1초마다 보낸다. 못 읽게 되면 좌표 없이 한 번 보낸다 → sidecar 가 곧바로 직접 읽는다
+const NAVI_MIN_MS = 200, NAVI_KEEP_MS = 1000, NAVI_BLINK_MS = 1000;
+let navi = null, naviSent = null, naviAt = 0, naviGone = 0;
+const pushNavi = () => {
+  const now = Date.now();
+  if (navi && naviGone && now - naviGone > NAVI_BLINK_MS) navi = null;   // 잠깐(1초) 못 읽은 것은 끊긴 것으로 치지 않는다
+  const text = JSON.stringify(navi);
+  if (!navi && !naviSent) return;
+  if (navi && now - naviAt < (text === naviSent ? NAVI_KEEP_MS : NAVI_MIN_MS)) return;
+  naviSent = navi && text; naviAt = now;
+  void handle?.send({ kind: 'navi', ...navi }).catch(() => {});
+};
+let stopNavi = () => {};
+try {
+  stopNavi = await telemetry.subscribe((s) => {
+    const p = s.position, h = s.heading;
+    const live = p?.quality === 'live' && p.value;
+    naviGone = live ? 0 : naviGone || Date.now();
+    if (live) navi = { x: p.value.x, y: p.value.y, hd: h?.quality === 'live' && h.value ? h.value.degrees : null };
+    pushNavi();
+  });
+} catch {
+  // 좌표를 못 받으면 sidecar 가 전처럼 직접 읽는다
+}
+const naviPoll = setInterval(pushNavi, NAVI_MIN_MS);
+
 let stopSettings = () => {};
 try {
   stopSettings = await settings.subscribe(({ values }) => {
@@ -167,4 +194,4 @@ try {
   alarm(`시세 지도 시작 실패 · ${error?.code ?? 'sdk.failed'}`);
 }
 
-addEventListener('dho-service-stop', () => { stopMap(); stopSettings(); stopSite(); stopUpdate(); clearInterval(powerPoll); void handle?.stop(); }, { once: true });
+addEventListener('dho-service-stop', () => { stopMap(); stopNavi(); clearInterval(naviPoll); stopSettings(); stopSite(); stopUpdate(); clearInterval(powerPoll); void handle?.stop(); }, { once: true });

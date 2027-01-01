@@ -5,7 +5,7 @@
 pub mod win;
 mod wgc;
 
-pub use wgc::{Frame, WindowCapture};
+pub use wgc::{Frame, HOLD_MS, WindowCapture};
 pub use win::*;
 
 use std::sync::OnceLock;

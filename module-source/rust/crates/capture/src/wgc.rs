@@ -27,6 +27,8 @@ use windows::core::{Interface, Result};
 
 /// 이보다 긴 간격은 한 장씩 찍고 끊는다
 pub const SNAPSHOT_MIN_MS: u64 = 1000;
+/// 이 간격만은 길어도 끊지 않는다: 연결해 두고 이만큼마다 한 장만 꺼낸다 (바다에서 좌표를 Navigator 에서 받을 때)
+pub const HOLD_MS: u64 = 5000;
 /// 구석만 복사할 때의 크기 (원래 배율 기준 픽셀). 오른쪽 아래 측량 좌표·나침반·뱃머리가 다 들어가고(256×320) 여유를 둔다
 pub const PART_W: usize = 320;
 pub const PART_H: usize = 380;
@@ -326,7 +328,7 @@ impl Worker {
                 break;
             }
             let iv = self.s.interval_ms.load(Ordering::SeqCst);
-            if iv >= SNAPSHOT_MIN_MS {
+            if iv >= SNAPSHOT_MIN_MS && iv != HOLD_MS {
                 let t0 = Instant::now();
                 if !is_minimized(self.hwnd) {
                     self.snapshot_once(&mut d, Duration::from_millis(1500));
@@ -375,7 +377,8 @@ impl Worker {
 
     /// 빠른 간격: 연결해 둔 채로 화면을 받는다. 간격이 1초 이상으로 바뀌면 끊고 돌아간다
     fn stream(&mut self, d: &mut D3d, iv: u64) {
-        let mut ses = match Session::open(d, self.hwnd, iv) {
+        let hold = iv == HOLD_MS;
+        let mut ses = match Session::open(d, self.hwnd, if hold { 100 } else { iv }) {
             Ok(s) => s,
             Err(e) => {
                 say_once(&format!("[화면 복사] 창 {} 복사를 시작하지 못함: {}", self.hwnd, e.message()));
@@ -384,10 +387,21 @@ impl Worker {
             }
         };
         let mut last: Option<Instant> = None;
+        // HOLD_MS: 꺼내지 않는 동안은 받을 자리가 차 있어 Windows 가 새로 복사하지 않는다. 그래서 차 있던 옛 장은 버리고 다음 장을 읽는다
+        let mut fresh = false;
         let (mut arrived, mut recreated, t0) = (0u32, 0u32, Instant::now());
         while self.alive() && self.s.interval_ms.load(Ordering::SeqCst) == iv && is_window(self.hwnd) {
+            if hold && last.is_some_and(|t| t.elapsed() < Duration::from_millis(HOLD_MS)) {
+                fresh = false;
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             if let Ok(f) = ses.pool.TryGetNextFrame() {
                 arrived += 1;
+                if hold && !std::mem::replace(&mut fresh, true) {
+                    let _ = f.Close();
+                    continue;
+                }
                 if let Ok(cs) = f.ContentSize() {
                     if cs.Width != ses.size.Width || cs.Height != ses.size.Height {
                         // 창 크기가 바뀜: 받는 그림 크기를 맞춘다

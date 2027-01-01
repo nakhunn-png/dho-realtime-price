@@ -199,6 +199,9 @@ use std::time::Duration;
 
 const FAST_MS: u64 = 100;
 const SLOW_MS: u64 = 2500;
+/// 2027-01-01 (바다 렉, 사용자: 지도를 안 켜도 렉이 없어야 한다): 웹 지도가 없을 때 바다에서 읽는 간격.
+/// 1초(SNAPSHOT_MIN_MS)보다 짧아야 화면 복사를 연결해 둔 채로 받는다. 전에는 2.5초마다 새로 연결하고 끊었다 (렉이 없는 스캐너는 연결해 둔다)
+const SEA_MS: u64 = 900;
 /// 2026-12-11: 육지에서 도시를 아직 모를 때
 const CITY_MS: u64 = 500;
 /// 남만무역정보 창이 열려 있을 때 (분류를 방향키로 넘기면 0.03초마다 바뀜, 감지기와 같음)
@@ -318,7 +321,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.3";
+pub const MODULE_VERSION: &str = "1.5.4";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -1195,7 +1198,11 @@ fn worker(
                         .entry(*h)
                         .or_default()
                         .step(&nav_hub, *h, &who, co, t, hd, bw);
-                    nc.set_interval(if on && map_on { NAV_MS } else { SLOW_MS });
+                    nc.set_interval(match (on, map_on) {
+                        (true, true) => NAV_MS,
+                        (true, false) => SEA_MS,
+                        _ => SLOW_MS,
+                    });
                 }
             }
         }
@@ -1205,9 +1212,9 @@ fn worker(
             log(if map_on {
                 "[네비] 웹 지도가 연결됨 · 바다에서 0.25초마다 좌표를 읽습니다"
             } else {
-                "[네비] 웹 지도 연결 없음 · 바다에서 2.5초마다 읽습니다"
+                "[네비] 웹 지도 연결 없음 · 바다에서 0.9초마다 읽습니다"
             });
-            let iv = if map_on { NAV_MS } else { SLOW_MS };
+            let iv = if map_on { NAV_MS } else { SEA_MS };
             if let Some((h, nc, _)) = nav_cap.as_ref() {
                 if navs.get(h).is_some_and(|s| s.t_nav > 0.0) {
                     nc.set_interval(iv);
@@ -1216,7 +1223,7 @@ fn worker(
             if let (Some(tg), Some(c)) = (&cur, &cap) {
                 let now_iv = c.interval_ms();
                 if navs.get(&tg.hwnd).is_some_and(|s| s.t_nav > 0.0)
-                    && (now_iv == NAV_MS || now_iv == SLOW_MS)
+                    && (now_iv == NAV_MS || now_iv == SEA_MS || now_iv == SLOW_MS)
                 {
                     c.set_interval(iv);
                 }
@@ -1381,7 +1388,7 @@ fn worker(
         } else if open {
             c.set_interval(FAST_MS);
         } else if sailing {
-            c.set_interval(if map_on { NAV_MS } else { SLOW_MS });
+            c.set_interval(if map_on { NAV_MS } else { SEA_MS });
         } else if rd.city.is_none() && !rd.sea && net.server.is_some() {
             // 2026-12-11: 육지에서 도시를 아직 모르면 0.5초마다 (입항 직후 교역소로 바로 들어가도 지명을 놓치지 않게)
             c.set_interval(CITY_MS);
@@ -1888,6 +1895,30 @@ fn upload_test(dir: Option<PathBuf>) {
     }
 }
 
+/// 게임이 CPU·GPU를 먼저 쓰도록 우선순위를 낮춘다 (감지기 shadow.rs 의 lower_priority 와 같음. 2027-01-01 바다 렉)
+fn lower_priority() {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let me = GetCurrentProcess();
+        let _ = SetPriorityClass(me, BELOW_NORMAL_PRIORITY_CLASS);
+        // 효율 모드(EcoQoS): 게임과 CPU 코어·클럭을 덜 다툰다
+        let st = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        let _ = SetProcessInformation(me, ProcessPowerThrottling, &st as *const _ as *const _, size_of_val(&st) as u32);
+        // 화면 복사(GPU 작업)도 게임보다 뒤로: GPU 우선순위 '낮음'
+        if let Ok(g) = LoadLibraryW(windows::core::w!("gdi32.dll")) {
+            if let Some(f) = GetProcAddress(g, windows::core::s!("D3DKMTSetProcessSchedulingPriorityClass")) {
+                let f: unsafe extern "system" fn(isize, i32) -> i32 = std::mem::transmute(f);
+                f(-1, 1);
+            }
+        }
+    }
+}
+
 fn main() {
     capture::set_dpi_aware();
     let args: Vec<String> = std::env::args().collect();
@@ -1924,6 +1955,7 @@ fn main() {
     std::panic::set_hook(Box::new(|i| log(&format!("[오류] 모듈이 멈춤 · {i}"))));
     capture::set_log(log);
     netaddr::set_log(log);
+    lower_priority();
 
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
@@ -2181,5 +2213,16 @@ mod eirene_tests {
         assert_eq!(s.general_color, None);
         assert_eq!(s.server_colors, vec![("에이레네".to_string(), 0x00ff00)]);
         assert_eq!(Style::from_json(&serde_json::Value::Null), Style::default());
+    }
+}
+
+#[cfg(test)]
+mod priority_tests {
+    /// 게임에 양보하기: 부르면 이 프로그램의 CPU 우선순위가 '보통 아래'가 된다
+    #[test]
+    fn gives_way_to_the_game() {
+        use windows::Win32::System::Threading::*;
+        super::lower_priority();
+        assert_eq!(unsafe { GetPriorityClass(GetCurrentProcess()) }, BELOW_NORMAL_PRIORITY_CLASS.0);
     }
 }

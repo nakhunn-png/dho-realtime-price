@@ -634,3 +634,7 @@ body.rtOff [data-pane="set"] { display: block !important; }
 .expBox { display: inline-flex; align-items: center; gap: 4px; color: #fff4dc; font-size: 12px; }
 .expBox input { width: 52px; height: 22px; box-sizing: border-box; padding: 0 4px; border: 1px solid #5c4a2a; background: #0b1822; color: #fff4dc; font: inherit; text-align: right; }
 .set.bubOff .bubbleOpts .fchip { opacity: .4; }
+/* 2027-01-01: 네비가 여기서 작동하는지 (탭 위) */
+.navTop { display: flex; gap: 8px; margin: 0 0 8px; font-size: 12px; line-height: 1.4; color: #a9bac9; }
+.navTop[hidden] { display: none; }
+.navTop b { flex: none; color: #d6e0e9; font-weight: 700; }

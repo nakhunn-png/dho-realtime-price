@@ -90,9 +90,10 @@
       <label class="expBox" title="이 시간이 지난 남만 재고는 남만무역 탭에서 '—'로 보입니다 (1~1440분, 기본 180)">남만 <input type="number" id="expNb" min="1" max="1440" step="1" inputmode="numeric">분</label>
     </div></div>
 
-    <div class="setHead sep"><h2>게임 화면 HUD</h2>
+    <div class="setHead sep"><h2>게임 화면 HUD</h2><button type="button" id="cast" class="mini cast" title="OBS 「브라우저」 소스에 붙여 넣으면 시청자도 HUD를 봐요">방송용 주소 복사</button>
       <label class="sw" title="꺼도 시세 읽기·올리기와 남만 틱 표시는 그대로"><input type="checkbox" id="hudOn" role="switch"><i></i><span id="hudOnTxt">켜짐</span></label>
     </div>
+    <p id="castU" class="castU" hidden></p>
     <div class="hudPad" id="hudPad" role="slider" tabindex="0" aria-label="HUD 위치 (끌어서 옮기기)" aria-valuetext="위쪽 가운데" title="끌어서 옮기기">
       <div class="hudChip" id="hudChip">
         <div class="hr"><b class="hs" data-s="헬레네">헬레네</b><span class="hg"> · </span><span class="hc">리스본</span></div>

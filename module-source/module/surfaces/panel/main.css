@@ -638,3 +638,7 @@ body.rtOff [data-pane="set"] { display: block !important; }
 .navTop { display: flex; gap: 8px; margin: 0 0 8px; font-size: 12px; line-height: 1.4; color: #a9bac9; }
 .navTop[hidden] { display: none; }
 .navTop b { flex: none; color: #d6e0e9; font-weight: 700; }
+
+.setHead .cast { margin: 0 10px 0 auto; padding: 2px 8px; font-size: 11.5px; }
+.castU { margin: 0 0 8px; font-size: 12.5px; user-select: text; -webkit-user-select: text; }
+.castU[hidden] { display: none; }

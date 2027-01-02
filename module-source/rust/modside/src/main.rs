@@ -19,6 +19,7 @@ macro_rules! println {
 }
 
 mod ask;
+mod cast;
 #[path = "../../crates/gamji/src/cloud.rs"]
 #[allow(dead_code)]
 mod cloud;
@@ -352,7 +353,7 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.5";
+pub const MODULE_VERSION: &str = "1.5.6";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
 fn open_site(install: bool) {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -1022,6 +1023,7 @@ fn worker(
     nav_hub.set_app("모듈", MODULE_VERSION); // 1.4.6: 웹이 구버전 안내를 띄울지 정한다
     let turn = nav::Turn::new(nav_hub.clone(), "시세 모듈", log);
     let _ = TURN.set(turn.clone());
+    emit(None, json!({ "kind": "cast", "url": cast::open().map(cast::url) })); // OBS 로 HUD 를 내보내는 주소 → 패널의 「방송용 주소 복사」
     let mut nav_said = Value::Null;
     let mut navs: HashMap<isize, NavSt> = HashMap::new();
     // 1.0.13: 측량 클라이언트가 지금 읽는 창과 다르면 그 창을 따로 복사해 좌표만 읽는다 (창 번호, 복사, 마지막 장 시각)

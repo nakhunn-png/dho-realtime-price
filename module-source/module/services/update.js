@@ -4,7 +4,7 @@
 // 설치는 패널 버튼 → sidecar가 웹 설치 페이지(/module.html)를 연다 (원클릭 설치 링크가 거기 있음).
 import { network, notifications, storage } from '@dho/sdk';
 
-export const VERSION = '1.5.6';   // manifest.json version 과 같아야 함 (module-release.mjs 가 확인)
+export const VERSION = '1.5.9';   // manifest.json version 과 같아야 함 (module-release.mjs 가 확인)
 const EVERY_MS = 6 * 60 * 60 * 1000;
 
 const num = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);

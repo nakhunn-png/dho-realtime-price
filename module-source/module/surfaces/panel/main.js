@@ -50,13 +50,8 @@ void (async () => {
   try { await storage.subscribe((s) => show(s.values['ui.hudOff'] === true)); } catch { /* */ }
 })();
 
-// 방송용 주소 복사 (2027-01-02 사용자): OBS 「브라우저」 소스에 붙여 넣는다. 복사가 막히면 주소를 글자로 보인다
-$('cast').addEventListener('click', async () => {
-  const u = (await storage.get('ui.cast').catch(() => null)); if (!u) return;
-  let ok = false; try { await navigator.clipboard.writeText(u); ok = true; } catch { /* 막힘 */ }
-  $('castU').hidden = ok; $('castU').textContent = ok ? '' : u; $('cast').textContent = ok ? '복사했어요' : '방송용 주소';
-  setTimeout(() => { $('cast').textContent = '방송용 주소 복사'; }, 2000);
-});
+// [스트리머용] (2027-01-03 사용자): OBS 에 끌어다 놓는 안내 페이지를 연다
+$('cast').addEventListener('click', () => void storage.batch({ operations: [{ kind: 'set', key: 'ui.openSite', value: { page: 'cast', t: Date.now() } }] }).catch(() => {}));
 // 1.2.0 (2026-11-28 사용자 "hud 색과 크기를 도시, 서버, 일반 hud 나눠서 + 크기 조절"): storage ui.hudStyle
 // = {size, server:{size, c:{서버:#rrggbb}}, city:{size, c}, general:{size, c}} (크기 %). service 가 sidecar 에 {kind:'hudstyle'} 로 보내고
 // sidecar 는 3초 미리보기를 띄운다. 모형 속 HUD 도 같은 색·크기로 바로 바뀐다

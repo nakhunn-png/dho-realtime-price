@@ -353,9 +353,9 @@ fn local_hms() -> String {
 // 0.14.0: page "install" 이면 모듈 설치 페이지 (업데이트 띠의 버튼)
 const SITE_URL: &str = "https://real-time-dho.web.app/";
 /// 모듈 버전 (manifest.json version 과 같아야 함, tools/module-release.mjs 가 확인). 웹·등록 기록에 보냄 (1.4.6)
-pub const MODULE_VERSION: &str = "1.5.6";
+pub const MODULE_VERSION: &str = "1.5.9";
 const INSTALL_URL: &str = "https://real-time-dho.web.app/module.html";
-fn open_site(install: bool) {
+fn open_site(page: &str) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
@@ -368,10 +368,12 @@ fn open_site(install: bool) {
         *l = Some(std::time::Instant::now());
     }
     // 1.0.5: 웹 지도가 이 PC 의 네비 포트를 기억하게 ?nav=포트 (웹 app.js NAV_PORT)
-    let url = match (install, TURN.get().map(|t| t.port())) {
-        (true, _) => INSTALL_URL.to_string(),
-        (false, Some(p)) => format!("{SITE_URL}?nav={p}"),
-        (false, None) => SITE_URL.to_string(),
+    let url = match (page, TURN.get().map(|t| t.port())) {
+        ("install", _) => INSTALL_URL.to_string(),
+        // 방송용 HUD 안내 (2027-01-03 사용자)
+        ("cast", _) => cast::HELP.to_string(),
+        (_, Some(p)) => format!("{SITE_URL}?nav={p}"),
+        (_, None) => SITE_URL.to_string(),
     };
     let r = unsafe {
         ShellExecuteW(
@@ -1023,7 +1025,7 @@ fn worker(
     nav_hub.set_app("모듈", MODULE_VERSION); // 1.4.6: 웹이 구버전 안내를 띄울지 정한다
     let turn = nav::Turn::new(nav_hub.clone(), "시세 모듈", log);
     let _ = TURN.set(turn.clone());
-    emit(None, json!({ "kind": "cast", "url": cast::open().map(cast::url) })); // OBS 로 HUD 를 내보내는 주소 → 패널의 「방송용 주소 복사」
+    cast::open(); // OBS 로 HUD 를 내보내는 주소
     let mut nav_said = Value::Null;
     let mut navs: HashMap<isize, NavSt> = HashMap::new();
     // 1.0.13: 측량 클라이언트가 지금 읽는 창과 다르면 그 창을 따로 복사해 좌표만 읽는다 (창 번호, 복사, 마지막 장 시각)
@@ -2133,7 +2135,7 @@ fn main() {
                 } else if line["data"]["kind"] == "update" {
                     *UPDATE_V.lock().unwrap() = line["data"]["v"].as_str().map(String::from);
                 } else if line["data"]["kind"] == "open-site" {
-                    open_site(line["data"]["page"] == "install");
+                    open_site(line["data"]["page"].as_str().unwrap_or(""));
                 } else if line["data"]["kind"] == "names-set" {
                     // 1.0.14: 패널 '캐릭터 이름 재지정' → 캐릭터이름.txt 를 그 목록으로 바꾸고 다시 확인
                     let names = names_from(&line["data"]["names"]);

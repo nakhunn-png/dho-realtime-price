@@ -28,14 +28,8 @@ const noteNav = (d) => {
   void storage.batch({ operations: [{ kind: 'set', key: 'ui.navi', value }] }).catch(() => {});
 };
 
-// 2027-01-02 (사용자): OBS 「브라우저」 소스에 넣는 방송용 주소 → storage ui.cast (패널 설정의 「방송용 주소 복사」)
-const noteCast = (d) => {
-  if (!d || d.kind !== 'cast') return;
-  void storage.batch({ operations: [{ kind: 'set', key: 'ui.cast', value: typeof d.url === 'string' ? d.url : null }] }).catch(() => {});
-};
-
 const onEvent = (event) => {
-  if (event.kind === 'message') { noteSidecar(event.data); noteNames(event.data); noteNav(event.data); noteCast(event.data); }
+  if (event.kind === 'message') { noteSidecar(event.data); noteNames(event.data); noteNav(event.data); }
   if (event.kind === 'state' && (event.state === 'backoff' || event.state === 'stopped')) {
     const why = event.reason ? ` · ${event.reason.code}` : '';
     alarm(`시세 읽기 프로그램 ${event.state === 'backoff' ? '다시 시작 중' : '멈춤'}${why}`);
@@ -179,7 +173,7 @@ try {
     const v = s.values['ui.openSite'] ?? null;
     if (v == null || JSON.stringify(v) === JSON.stringify(siteSeen)) return;
     siteSeen = v;
-    void handle?.send({ kind: 'open-site', page: v && typeof v === 'object' && v.page === 'install' ? 'install' : 'home' }).catch(() => {});
+    void handle?.send({ kind: 'open-site', page: v && typeof v === 'object' && ['install', 'cast'].includes(v.page) ? v.page : 'home' }).catch(() => {});
   });
 } catch {
   // 못 받으면 링크만 안 열린다

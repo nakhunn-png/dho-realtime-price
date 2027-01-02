@@ -1,4 +1,5 @@
-//! 방송용 주소 (2027-01-02 사용자: 스트리머의 시청자도 HUD 를 보게). OBS 「브라우저」 소스에 http://127.0.0.1:포트/cast 를 넣는다.
+//! 방송용 주소 (2027-01-02 사용자: 스트리머의 시청자도 HUD 를 보게). OBS 「브라우저」 소스에 http://127.0.0.1:38820/cast 를 넣는다.
+//! 주소는 어느 프로그램이든 늘 이것 하나다 (2027-01-03 사용자). 먼저 켠 프로그램이 맡고, 그것이 꺼지면 켜져 있는 다른 프로그램이 이어받는다.
 //! 지금 떠 있는 우리 HUD 창들을 그대로 복사해 보낸다. 요청이 올 때만 일하므로 방송을 안 하면 부하가 없다.
 //! 어느 프로그램의 HUD 인지는 가리지 않는다: 여럿을 함께 켜도 주소 하나로 다 나온다.
 //! 시세 모듈의 module-source/rust/modside/src/cast.rs 는 이 파일의 사본이다. 고치면 거기도 바꾼다
@@ -7,15 +8,18 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
-use windows::Win32::Foundation::{BOOL, COLORREF, HANDLE, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// 스캐너·모험 모듈 / 감지기 / 시세 모듈의 HUD 창 (보이는 것만)
 const CLASSES: [&str; 9] = ["MohumScanHud", "MohumScanGuide", "MohumQuestHud", "GamjiHud", "GamjiTick", "PriceNanbanList", "PriceNanbanBox", "PriceSideHud", "PriceSideTick"];
-/// 모험웹과 잇는 자리가 없는 프로그램(감지기·시세 모듈)이 여는 첫 번호. 네비(38765~)·스캐너(38790~) 자리와 겹치지 않는다
+/// 「[스트리머용] HUD 시청자에게 보이게 하기」가 여는 안내 페이지 (모험웹의 cast.html). 시험판은 CAST_PAGE 를 주고 빌드한다
+pub const HELP: &str = match option_env!("CAST_PAGE") {
+    Some(u) => u,
+    None => "https://mohum-dho.web.app/cast.html",
+};
+/// 방송용 주소의 자리. 네비(38765~)·스캐너(38790~) 자리와 겹치지 않는다. 바꾸면 cast.html 도 바꾼다
 const PORT: u16 = 38820;
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>HUD 방송</title><style>html,body{margin:0;background:transparent;overflow:hidden}canvas{display:block;width:100vw;height:100vh;object-fit:contain}</style><canvas id="c" width="1" height="1"></canvas><script>
 const c=document.getElementById("c"),g=c.getContext("2d"),t=document.createElement("canvas"),q=t.getContext("2d");let v="";
@@ -31,10 +35,6 @@ struct Pic {
     w: i32,
     h: i32,
     rgba: Vec<u8>,
-}
-
-pub fn url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/cast")
 }
 
 /// 방송용 주소를 묻는 것이면 답한다. 웹사이트가 부른 것(Origin 이 있음)과 다른 이름으로 들어온 것은 받지 않는다 → false
@@ -62,18 +62,31 @@ pub fn serve(s: &mut TcpStream, method: &str, target: &str, origin: &str, host: 
     Ok(true)
 }
 
-/// 방송용 주소만 여는 작은 서버 (감지기·시세 모듈) → 자리
-pub fn open() -> Option<u16> {
-    let l = (PORT..PORT + 20).find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok())?;
-    let port = l.local_addr().ok()?.port();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            std::thread::spawn(move || {
-                let _ = answer(s);
-            });
+/// 방송용 주소를 연다. 다른 프로그램이 이미 맡고 있으면 그것이 꺼질 때까지 기다린다
+pub fn open() {
+    hold(PORT);
+}
+
+fn hold(port: u16) {
+    go(Box::new(move || loop {
+        if let Ok(l) = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))) {
+            run(l);
         }
-    });
-    Some(port)
+        std::thread::sleep(Duration::from_secs(1));
+    }));
+}
+
+fn run(l: TcpListener) {
+    for s in l.incoming().flatten() {
+        go(Box::new(move || {
+            let _ = answer(s);
+        }));
+    }
+}
+
+/// 스레드를 여는 코드가 한 벌만 들어가게 한다 (스캐너 exe 는 2MB 까지)
+pub fn go(f: Box<dyn FnOnce() + Send>) {
+    std::thread::spawn(f);
 }
 
 fn answer(mut s: TcpStream) -> std::io::Result<()> {
@@ -181,9 +194,13 @@ fn copy_window(wnd: HWND) -> Option<Pic> {
             })
         };
         let _ = DeleteObject(rgn);
+        // 게임에서는 윈도우가 지워 주는 색(시세 HUD 바탕의 분홍)은 여기서도 투명하게 (2027-01-03 사용자)
+        let (mut key, mut how) = (COLORREF(0), LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+        let key = (GetLayeredWindowAttributes(wnd, Some(&mut key), None, Some(&mut how)).is_ok() && how.contains(LWA_COLORKEY)).then(|| key.0.to_le_bytes());
         for (i, p) in px.chunks_exact_mut(4).enumerate() {
             p.swap(0, 2);
             match &mask {
+                _ if key.is_some_and(|k| p[..3] == k[..3]) => p.fill(0),
                 Some(m) if m[i * 4] == 0 => p.fill(0),
                 _ => p[3] = 255,
             }
@@ -211,28 +228,6 @@ unsafe fn paint(w: i32, h: i32, f: impl FnOnce(HDC) -> bool) -> Option<Vec<u8>> 
         }
         let _ = DeleteDC(dc);
         out
-    }
-}
-
-/// 글자를 클립보드에 넣는다
-pub fn copy_text(wnd: HWND, t: &str) -> bool {
-    let t: Vec<u16> = t.encode_utf16().chain([0]).collect();
-    unsafe {
-        if OpenClipboard(wnd).is_err() {
-            return false;
-        }
-        let ok = EmptyClipboard().is_ok()
-            && GlobalAlloc(GMEM_MOVEABLE, t.len() * 2).is_ok_and(|m| {
-                let p = GlobalLock(m) as *mut u16;
-                if p.is_null() {
-                    return false;
-                }
-                std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
-                let _ = GlobalUnlock(m);
-                SetClipboardData(13, HANDLE(m.0)).is_ok() // 13 = CF_UNICODETEXT. 이제 클립보드의 것
-            });
-        let _ = CloseClipboard();
-        ok
     }
 }
 
@@ -271,11 +266,13 @@ pub mod module_tests {
             };
             let g = make(w!("CastTestGame"), w!("방송 시험 게임"), 0x202020, (100, 100, 300, 200));
             let a = make(w!("MohumQuestHud"), w!(""), 0x112233, (350, 120, 120, 40)); // 오른쪽으로 70 나감
+            let k = make(w!("PriceSideHud"), w!(""), 0xff00ff, (120, 120, 40, 20)); // 통째로 지우는 색
+            let _ = SetLayeredWindowAttributes(k, COLORREF(0xff00ff), 242, LWA_ALPHA | LWA_COLORKEY);
             let b = make(w!("MohumScanGuide"), w!(""), 0x4466ff, (150, 200, 50, 30));
             let (all, hole) = (CreateRectRgn(0, 0, 50, 30), CreateRectRgn(3, 3, 47, 27));
             CombineRgn(all, all, hole, RGN_DIFF);
             SetWindowRgn(b, all, true);
-            for h in [g, a, b] {
+            for h in [g, a, k, b] {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
                 let _ = UpdateWindow(h);
             }
@@ -300,7 +297,9 @@ pub mod module_tests {
     fn casts_other_programs_windows() {
         let _one = ONE.lock();
         unsafe { std::env::set_var("MOHUM_TEST_TITLE", "방송 시험 게임") };
-        let port = open().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(|| run(l));
         let host = format!("Host: 127.0.0.1:{port}\r\n");
         // 웹사이트, 다른 이름, 다른 주소는 막는다
         for (p, m) in [("/cast", format!("{host}Origin: https://mohum-dho.web.app\r\n")), ("/cast.bin", "Host: evil.test\r\n".into()), ("/cast.bin", String::new()), ("/found", host.clone())] {
@@ -329,6 +328,21 @@ pub mod module_tests {
         assert!(hud.chunks(4).all(|p| p == [0x33, 0x22, 0x11, 255]), "{:?}", &hud[..8]);
         let red = l.iter().find(|p| p.0 == (50, 100, 50, 30)).expect("네모").1;
         assert!(red[..4] == [0xff, 0x66, 0x44, 255] && red[(15 * 50 + 25) * 4..][..4] == [0; 4]);
+        let pink = l.iter().find(|p| p.0 == (20, 20, 40, 20)).expect("시세 HUD").1;
+        assert!(pink.iter().all(|v| *v == 0), "지우는 색이 남았다 {:?}", &pink[..4]);
         assert!(again.0.starts_with("HTTP/1.1 204") && again.1.is_empty());
+    }
+
+    /// 주소는 하나: 맡던 프로그램이 꺼지면 기다리던 쪽이 이어받는다
+    #[test]
+    fn takes_over() {
+        let _one = ONE.lock();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        hold(port);
+        std::thread::sleep(Duration::from_millis(300));
+        drop(l);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(ask(port, "/cast", &format!("Host: 127.0.0.1:{port}\r\n")).0.starts_with("HTTP/1.1 200"));
     }
 }
